@@ -1,0 +1,222 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Baari — Overnight hospital pavement queue turned into a numbered digital queue.
+  Single-table DynamoDB, HTTP API -> API Lambda, EventBridge -> Cold-night Scheduler Lambda.
+
+Parameters:
+  StageName:
+    Type: String
+    Default: prod
+    AllowedValues: [dev, prod]
+    Description: Deployment stage name.
+
+  AllowedOrigins:
+    Type: CommaDelimitedList
+    Default: http://localhost:5173
+    Description: Comma-separated CORS allowed origins (e.g. Amplify app URL).
+
+  SmsEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Set to 'true' only when SNS SMS sending is configured and approved.
+
+  SigningSecret:
+    Type: String
+    NoEcho: true
+    MinLength: 16
+    Description: Secret used to sign 24h HMAC operator bearer tokens (inject via parameter override or Secrets Manager).
+
+  WeatherLat:
+    Type: String
+    Default: '28.5672'
+    Description: Latitude for Open-Meteo cold-night weather checks.
+
+  WeatherLon:
+    Type: String
+    Default: '77.2100'
+    Description: Longitude for Open-Meteo cold-night weather checks.
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Architectures: [arm64]
+    MemorySize: 256
+    Timeout: 10
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref BaariTable
+        STORAGE_ADAPTER: dynamo
+        SMS_ENABLED: !Ref SmsEnabled
+        SIGNING_SECRET: !Ref SigningSecret
+        WEATHER_LAT: !Ref WeatherLat
+        WEATHER_LON: !Ref WeatherLon
+        STAGE: !Ref StageName
+
+Resources:
+  # Single-table DynamoDB: "baari" (on-demand, TTL on `ttl`, GSI1 on `GSI1PK`)
+  BaariTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: baari
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+        - AttributeName: GSI1PK
+          AttributeType: S
+        - AttributeName: GSI1SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: GSI1
+          KeySchema:
+            - AttributeName: GSI1PK
+              KeyType: HASH
+            - AttributeName: GSI1SK
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  # HTTP API Gateway with CORS and throttling defaults
+  BaariHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: $default
+      CorsConfiguration:
+        AllowOrigins: !Ref AllowedOrigins
+        AllowHeaders:
+          - Content-Type
+          - Authorization
+        AllowMethods:
+          - GET
+          - POST
+          - PATCH
+          - OPTIONS
+        MaxAge: 600
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 50
+        ThrottlingRateLimit: 25
+
+  # Main API Lambda (single Node.js 22 TypeScript bundle with internal router)
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: node22
+        Format: esm
+        Sourcemap: true
+        EntryPoints:
+          - api/src/handler.ts
+        External:
+          - '@aws-sdk/*'
+    Properties:
+      CodeUri: .
+      Handler: handler.handler
+      Description: Baari HTTP API router Lambda
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref BaariTable
+        - Statement:
+            - Sid: AllowSnsSmsPublish
+              Effect: Allow
+              Action:
+                - sns:Publish
+              Resource: '*'
+              Condition:
+                StringEquals:
+                  aws:RequestedRegion: !Ref AWS::Region
+      Events:
+        ApiCatchAll:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BaariHttpApi
+            Path: /{proxy+}
+            Method: ANY
+        ApiRoot:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref BaariHttpApi
+            Path: /
+            Method: ANY
+
+  # Cold-night Scheduler Lambda triggered by EventBridge
+  SchedulerFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: node22
+        Format: esm
+        Sourcemap: true
+        EntryPoints:
+          - api/src/scheduler.ts
+        External:
+          - '@aws-sdk/*'
+    Properties:
+      CodeUri: .
+      Handler: scheduler.handler
+      Timeout: 30
+      Description: Baari EventBridge cold-night weather check & advisory Lambda
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref BaariTable
+        - Statement:
+            - Sid: AllowSnsColdAdvisory
+              Effect: Allow
+              Action:
+                - sns:Publish
+              Resource: '*'
+              Condition:
+                StringEquals:
+                  aws:RequestedRegion: !Ref AWS::Region
+      Events:
+        # Hourly from 16:00 to 23:00 IST (UTC+05:30).
+        # IST -> UTC conversion:
+        #   16:00 IST = 10:30 UTC
+        #   17:00 IST = 11:30 UTC
+        #   18:00 IST = 12:30 UTC
+        #   19:00 IST = 13:30 UTC
+        #   20:00 IST = 14:30 UTC
+        #   21:00 IST = 15:30 UTC
+        #   22:00 IST = 16:30 UTC
+        #   23:00 IST = 17:30 UTC
+        ColdNightHourly:
+          Type: Schedule
+          Properties:
+            Name: !Sub baari-cold-night-${StageName}
+            Description: Checks Open-Meteo hourly from 16:00-23:00 IST for cold-night threshold (8C)
+            Schedule: cron(30 10-17 * * ? *)
+            Enabled: true
+
+Outputs:
+  ApiUrl:
+    Description: Base URL for the Baari HTTP API Gateway endpoint
+    Value: !Sub 'https://${BaariHttpApi}.execute-api.${AWS::Region}.amazonaws.com'
+  TableName:
+    Description: DynamoDB single-table name
+    Value: !Ref BaariTable
+  TableArn:
+    Description: DynamoDB single-table ARN
+    Value: !GetAtt BaariTable.Arn
+  ApiFunctionArn:
+    Description: ARN of the Baari HTTP API Lambda function
+    Value: !GetAtt ApiFunction.Arn
+  SchedulerFunctionArn:
+    Description: ARN of the Baari cold-night Scheduler Lambda function
+    Value: !GetAtt SchedulerFunction.Arn
