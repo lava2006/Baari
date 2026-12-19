@@ -25,18 +25,17 @@ interface TokenPageProps {
   tokenId: string;
   theme: Theme;
   onToggleTheme: () => void;
+  onNavigate: (path: string) => void;
   refreshSignal?: number;
 }
 
-function deriveDisplayState(view: TokenView): DisplayTokenState {
-  if (view.queue.status === 'closed') return 'closed';
-  if (view.queue.status === 'paused' && (view.token.status === 'waiting' || view.token.status === 'get_ready')) {
-    return 'paused';
-  }
-  return view.token.status;
-}
-
-export default function TokenPage({ tokenId, theme, onToggleTheme, refreshSignal = 0 }: TokenPageProps) {
+export default function TokenPage({
+  tokenId,
+  theme,
+  onToggleTheme,
+  onNavigate,
+  refreshSignal = 0,
+}: TokenPageProps) {
   const { t } = useT();
   const browserOnline = useOnlineStatus();
   const [view, setView] = useState<TokenView | null>(() => loadCachedTokenView(tokenId));
@@ -53,26 +52,25 @@ export default function TokenPage({ tokenId, theme, onToggleTheme, refreshSignal
   const fetchToken = useCallback(async () => {
     try {
       const api = await getApiClient();
-      const next = await api.getTokenView(tokenId);
+      const next = await api.getToken(tokenId);
       setApiOffline(false);
       setNotFound(false);
       setView(next);
       saveCachedTokenView(tokenId, next);
 
-      const nextState = deriveDisplayState(next);
       if (
         prevStateRef.current !== null &&
-        prevStateRef.current !== nextState &&
-        (nextState === 'get_ready' || nextState === 'your_turn')
+        prevStateRef.current !== next.displayState &&
+        (next.displayState === 'get_ready' || next.displayState === 'your_turn')
       ) {
-        triggerTurnAlert(nextState === 'your_turn');
+        triggerTurnAlert(next.displayState === 'your_turn');
       }
-      prevStateRef.current = nextState;
+      prevStateRef.current = next.displayState;
 
-      if (prevServingRef.current !== null && prevServingRef.current !== next.queue.nowServing) {
+      if (prevServingRef.current !== null && prevServingRef.current !== next.nowServing) {
         setTickKey((k) => k + 1);
       }
-      prevServingRef.current = next.queue.nowServing;
+      prevServingRef.current = next.nowServing;
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
         setNotFound(true);
@@ -90,7 +88,6 @@ export default function TokenPage({ tokenId, theme, onToggleTheme, refreshSignal
 
   useVisibilityPoll(fetchToken, CONFIG.POLL_TOKEN_MS, !notFound);
 
-  // Sync instantly across tabs when mock client mutates localStorage
   useEffect(() => {
     const onMock = () => void fetchToken();
     window.addEventListener('baari:mock-updated', onMock);
@@ -104,22 +101,22 @@ export default function TokenPage({ tokenId, theme, onToggleTheme, refreshSignal
   const handleShare = async () => {
     const url = window.location.href;
     const text = view
-      ? `${t('token.shareTitle')}: #${view.token.number} — ${view.queue.placeName}`
+      ? `${t('token.shareTitle')}: #${view.number} — ${view.queue.name}`
       : t('token.shareTitle');
     if (navigator.share) {
       try {
         await navigator.share({ title: t('app.name'), text, url });
         return;
       } catch {
-        /* fallback to copy */
+        /* fallback */
       }
     }
     try {
       await navigator.clipboard.writeText(url);
-      setToastMsg(t('common.copied'));
     } catch {
-      setToastMsg(t('common.copied'));
+      /* ignore */
     }
+    setToastMsg(t('common.copied'));
   };
 
   if (loading && !view) {
@@ -130,41 +127,52 @@ export default function TokenPage({ tokenId, theme, onToggleTheme, refreshSignal
           <Skeleton className="h-56 w-56 rounded-full" />
           <Skeleton className="h-5 w-40" />
         </Card>
-        <Skeleton className="h-16 w-full" />
       </Screen>
     );
   }
 
   if (notFound || !view) {
     return (
-      <Screen theme={theme} onToggleTheme={onToggleTheme}>
-        <Banner tone="error" actionLabel={t('common.retry')} onAction={() => void fetchToken()}>
-          <div className="space-y-0.5">
-            <p className="font-bold">{t('token.notFoundTitle')}</p>
-            <p>{t('token.notFoundBody')}</p>
-          </div>
+      <Screen theme={theme} onToggleTheme={onToggleTheme} title={t('token.notFoundTitle')}>
+        <Banner tone="error">
+          {t('token.notFoundBody')}
         </Banner>
+        <Button variant="primary" fullWidth onClick={() => onNavigate('/')}>
+          {t('notFound.backHome')}
+        </Button>
       </Screen>
     );
   }
 
-  const displayState = deriveDisplayState(view);
+  const displayState = view.displayState;
   const isOffline = !browserOnline || apiOffline;
   const minsAgo = formatMinutesAgo(view.updatedAt);
 
-  const stateBannerMap: Record<DisplayTokenState, { tone: 'info' | 'warning' | 'error' | 'success'; text: string }> = {
+  // PRD rule: Done (served) shows a thank-you line and nothing else.
+  if (displayState === 'served') {
+    return (
+      <Screen theme={theme} onToggleTheme={onToggleTheme}>
+        <Card className="my-auto flex flex-col items-center gap-4 py-12 text-center">
+          <StatusPill status="served" />
+          <p className="baari-big-number text-text">{view.number}</p>
+          <p className="text-lg font-semibold text-text">{t('token.servedThanks')}</p>
+        </Card>
+      </Screen>
+    );
+  }
+
+  const stateBannerMap: Record<
+    Exclude<DisplayTokenState, 'served'>,
+    { tone: 'info' | 'warning' | 'error' | 'success'; text: string }
+  > = {
     waiting: { tone: 'info', text: t('token.waitingBanner') },
     get_ready: { tone: 'warning', text: t('token.getReadyBanner') },
     your_turn: { tone: 'success', text: t('token.yourTurnBanner') },
-    served: { tone: 'info', text: t('token.servedBanner') },
     missed: { tone: 'error', text: t('token.missedBanner') },
     paused: { tone: 'warning', text: t('token.pausedBanner') },
     closed: { tone: 'error', text: t('token.closedBanner') },
   };
-
   const bannerInfo = stateBannerMap[displayState];
-  const estMinutes =
-    view.estimatedWaitSeconds !== null ? Math.max(1, Math.round(view.estimatedWaitSeconds / 60)) : null;
 
   return (
     <Screen
@@ -179,17 +187,15 @@ export default function TokenPage({ tokenId, theme, onToggleTheme, refreshSignal
     >
       {isOffline ? (
         <Banner tone="offline" actionLabel={t('common.retry')} onAction={() => void fetchToken()}>
-          {t('common.offlinePrefix')} ({minsAgo === 0 ? t('common.justNow') : `${minsAgo} ${t('common.minAgo')}`}).
+          {t('common.offlinePrefix')} (
+          {minsAgo === 0 ? t('common.justNow') : `${minsAgo} ${t('common.minAgo')}`}).
         </Banner>
       ) : null}
 
-      {/* Place header */}
       <div className="text-center">
-        <p className="text-sm font-semibold text-text-muted">{view.queue.placeName}</p>
-        <p className="text-xs text-text-muted">{view.queue.name}</p>
+        <p className="text-base font-bold text-text">{view.queue.name}</p>
       </div>
 
-      {/* Main status + signature progress card */}
       <Card
         key={displayState}
         className={[
@@ -206,10 +212,9 @@ export default function TokenPage({ tokenId, theme, onToggleTheme, refreshSignal
           progress={view.progress}
           state={displayState}
           peopleAhead={view.peopleAhead}
-          tokenNumber={view.token.number}
+          tokenNumber={view.number}
         />
 
-        {/* Now serving + honest estimate */}
         <div className="grid w-full grid-cols-2 gap-2.5 pt-1">
           <div className="rounded-[var(--radius-md)] bg-surface-sunken px-3 py-2.5">
             <p className="text-xs font-semibold text-text-muted uppercase">
@@ -219,7 +224,7 @@ export default function TokenPage({ tokenId, theme, onToggleTheme, refreshSignal
               key={tickKey}
               className="baari-tick mt-0.5 text-2xl font-extrabold tabular-nums text-text"
             >
-              {view.queue.nowServing > 0 ? view.queue.nowServing : '—'}
+              {view.nowServing > 0 ? view.nowServing : '—'}
             </p>
           </div>
           <div className="rounded-[var(--radius-md)] bg-surface-sunken px-3 py-2.5">
@@ -227,29 +232,48 @@ export default function TokenPage({ tokenId, theme, onToggleTheme, refreshSignal
               {t('token.positionLabel')}
             </p>
             <p className="mt-0.5 text-2xl font-extrabold tabular-nums text-text">
-              {displayState === 'your_turn' ? '0' : displayState === 'served' || displayState === 'missed' || displayState === 'closed' ? '—' : view.peopleAhead}
+              {displayState === 'your_turn'
+                ? '0'
+                : displayState === 'missed' || displayState === 'closed'
+                  ? '—'
+                  : view.peopleAhead}
             </p>
           </div>
         </div>
 
-        {estMinutes !== null ? (
-          <p className="text-sm font-semibold text-text">
-            {t('token.estPrefix')} ~{estMinutes} {t('token.estMin')}
-          </p>
-        ) : view.estimateHiddenReason === 'paused' ? (
-          <p className="text-sm font-medium text-text-muted">{t('token.estHiddenPaused')}</p>
-        ) : view.estimateHiddenReason === 'stale' ? (
-          <p className="text-sm font-medium text-text-muted">{t('token.estHiddenStale')}</p>
-        ) : view.estimateHiddenReason === 'not_started' ? (
-          <p className="text-sm font-medium text-text-muted">{t('token.estHiddenNotStarted')}</p>
+        {/* Estimate & be-back-by (exact PRD rules; hidden when paused/stale) */}
+        {displayState === 'waiting' || displayState === 'get_ready' || displayState === 'paused' ? (
+          view.estimateUnavailableReason ? (
+            <div className="space-y-0.5 rounded-[var(--radius-md)] bg-surface-sunken px-4 py-2.5 w-full">
+              <p className="text-sm font-bold text-text">{t('token.estimateUnavailable')}</p>
+              <p className="text-xs text-text-muted">
+                {view.estimateUnavailableReason === 'paused'
+                  ? t('token.estHiddenPaused')
+                  : t('token.estHiddenStale')}
+              </p>
+            </div>
+          ) : view.estimatedLabel ? (
+            <div className="grid w-full grid-cols-2 gap-2.5">
+              <div className="rounded-[var(--radius-md)] border border-border px-3 py-2">
+                <p className="text-[11px] font-semibold text-text-muted uppercase">
+                  {t('token.estimatedLabel')}
+                </p>
+                <p className="text-sm font-bold text-text">{view.estimatedLabel}</p>
+              </div>
+              <div className="rounded-[var(--radius-md)] border border-accent bg-accent-soft px-3 py-2">
+                <p className="text-[11px] font-semibold text-accent-soft-ink uppercase">
+                  {t('token.beBackByLabel')}
+                </p>
+                <p className="text-sm font-bold text-accent-soft-ink">{view.beBackByLabel}</p>
+              </div>
+            </div>
+          ) : null
         ) : null}
       </Card>
 
-      {/* State-specific calm guidance banner */}
       <Banner tone={bannerInfo.tone}>{bannerInfo.text}</Banner>
 
-      {/* One-tap audio unlock for cheap Android browsers */}
-      {(displayState === 'waiting' || displayState === 'get_ready') ? (
+      {displayState === 'waiting' || displayState === 'get_ready' ? (
         <button
           type="button"
           onClick={() => {
@@ -264,8 +288,11 @@ export default function TokenPage({ tokenId, theme, onToggleTheme, refreshSignal
         </button>
       ) : null}
 
-      {/* P1: Cold-night advisory + warm shelter cards */}
-      <ColdNightSection weather={view.weather} warmPlaces={view.warmPlaces} />
+      <ColdNightSection
+        coldNight={view.queue.coldNight}
+        coldLowC={view.queue.coldLowC}
+        places={view.queue.places}
+      />
 
       <Toast message={toastMsg} onDismiss={() => setToastMsg(null)} />
     </Screen>

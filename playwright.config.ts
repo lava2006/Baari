@@ -1,4 +1,17 @@
+import fs from 'node:fs';
 import { defineConfig, devices } from '@playwright/test';
+
+function findSystemBrowser(): string | undefined {
+  const candidates = [
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+  ];
+  return candidates.find((p) => fs.existsSync(p));
+}
+
+const executablePath = findSystemBrowser();
 
 export default defineConfig({
   testDir: './e2e',
@@ -8,7 +21,8 @@ export default defineConfig({
   use: {
     baseURL: 'http://127.0.0.1:4173',
     trace: 'on-first-retry',
-    video: 'retain-on-failure',
+    video: 'off',
+    launchOptions: executablePath ? { executablePath } : undefined,
   },
   projects: [
     {
@@ -20,5 +34,6 @@ export default defineConfig({
     command: 'npm run preview --workspace=web -- --host 127.0.0.1 --port 4173 --strictPort',
     url: 'http://127.0.0.1:4173',
     reuseExistingServer: !process.env.CI,
+    timeout: 60_000,
   },
 });

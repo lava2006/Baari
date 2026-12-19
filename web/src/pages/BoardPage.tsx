@@ -15,10 +15,6 @@ interface BoardPageProps {
   queueId: string;
 }
 
-/**
- * Full-screen indigo-night display board readable from 5 metres.
- * Keeps screen awake with Wake Lock and animates Now Serving changes.
- */
 export default function BoardPage({ queueId }: BoardPageProps) {
   const { t } = useT();
   const [queue, setQueue] = useState<PublicQueue | null>(null);
@@ -31,7 +27,7 @@ export default function BoardPage({ queueId }: BoardPageProps) {
   const load = useCallback(async () => {
     try {
       const api = await getApiClient();
-      const q = await api.getPublicQueue(queueId);
+      const q = await api.getQueue(queueId);
       setQueue(q);
       setError(null);
       if (prevServing.current !== null && prevServing.current !== q.nowServing) {
@@ -39,7 +35,7 @@ export default function BoardPage({ queueId }: BoardPageProps) {
       }
       prevServing.current = q.nowServing;
     } catch {
-      setError(t('join.errNetworkBody'));
+      setError(t('notFound.body'));
     }
   }, [queueId, t]);
 
@@ -59,8 +55,10 @@ export default function BoardPage({ queueId }: BoardPageProps) {
     };
   }, [load]);
 
-  const joinKey = getOperatorJoinKey(queueId) ?? (queueId === 'demo' ? 'warm2026' : '');
-  const joinPath = joinKey ? `/q/${queueId}/join?k=${encodeURIComponent(joinKey)}` : `/q/${queueId}/join`;
+  const joinKey = getOperatorJoinKey(queueId) ?? (queueId === 'DEMO26' ? 'warm2026' : '');
+  const joinPath = joinKey
+    ? `/q/${queueId}/join?k=${encodeURIComponent(joinKey)}`
+    : `/q/${queueId}/join`;
   const fullJoinUrl =
     typeof window !== 'undefined' ? `${window.location.origin}${joinPath}` : joinPath;
 
@@ -78,10 +76,7 @@ export default function BoardPage({ queueId }: BoardPageProps) {
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#314066] px-5 py-4">
         <div className="flex items-center gap-3">
           <LanternMarkIcon width={32} height={32} />
-          <div>
-            <p className="text-lg font-bold leading-tight">{queue?.placeName ?? t('app.name')}</p>
-            {queue?.name ? <p className="text-sm text-[#B6BFD6]">{queue.name}</p> : null}
-          </div>
+          <p className="text-lg font-bold leading-tight">{queue?.name ?? t('app.name')}</p>
         </div>
         <div className="flex items-center gap-2">
           <LanguageToggle />
@@ -126,7 +121,8 @@ export default function BoardPage({ queueId }: BoardPageProps) {
                 <p className="mt-4 text-lg font-semibold text-[#B6BFD6]">{t('board.notStarted')}</p>
               ) : (
                 <p className="mt-4 text-xl font-semibold text-[#B6BFD6]">
-                  {t('board.waitingLabel')}: <strong className="text-[#F5F2EB] tabular-nums">{queue.waitingCount}</strong>
+                  {t('board.waitingLabel')}:{' '}
+                  <strong className="tabular-nums text-[#F5F2EB]">{queue.waitingCount}</strong>
                 </p>
               )}
             </div>

@@ -1,14 +1,17 @@
 import type {
   CallNextResponse,
+  ColdCheckResponse,
   CreateQueueInput,
   CreateQueueResponse,
-  IssueWalkInResponse,
+  IssueTokenInput,
+  IssueTokenResponse,
   JoinQueueInput,
   JoinQueueResponse,
   LoginResponse,
   OperatorQueue,
   PublicQueue,
   QueueStatus,
+  RecallResponse,
   TokenView,
 } from '@shared/types';
 
@@ -24,39 +27,38 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Exact 11-endpoint Baari API contract (docs/PRD.md).
+ * Switch between mock (browser) and real (AWS HTTP API) via VITE_API_MODE=mock|real.
+ */
 export interface BaariApiClient {
   readonly mode: 'mock' | 'real';
   createQueue(input: CreateQueueInput): Promise<CreateQueueResponse>;
-  getPublicQueue(queueId: string): Promise<PublicQueue>;
-  joinQueue(queueId: string, joinKey: string, input: JoinQueueInput): Promise<JoinQueueResponse>;
-  getTokenView(tokenId: string): Promise<TokenView>;
-  loginOperator(queueId: string, pin: string): Promise<LoginResponse>;
+  login(queueId: string, pin: string): Promise<LoginResponse>;
+  getQueue(queueId: string): Promise<PublicQueue>;
   getOperatorQueue(queueId: string, operatorToken: string): Promise<OperatorQueue>;
-  startServing(queueId: string, operatorToken: string, version: number): Promise<OperatorQueue>;
+  joinQueue(queueId: string, input: JoinQueueInput): Promise<JoinQueueResponse>;
+  issueToken(
+    queueId: string,
+    operatorToken: string,
+    input: IssueTokenInput
+  ): Promise<IssueTokenResponse>;
+  getToken(tokenId: string): Promise<TokenView>;
   callNext(queueId: string, operatorToken: string, version: number): Promise<CallNextResponse>;
-  markMissed(
+  markMissed(queueId: string, operatorToken: string, version: number): Promise<CallNextResponse>;
+  recall(
     queueId: string,
     operatorToken: string,
-    tokenNumber: number,
+    number: number,
     version: number
-  ): Promise<OperatorQueue>;
-  recallToken(
+  ): Promise<RecallResponse>;
+  setStatus(
     queueId: string,
     operatorToken: string,
-    tokenNumber: number,
+    status: Exclude<QueueStatus, 'open'>,
     version: number
-  ): Promise<OperatorQueue>;
-  issueWalkIn(
-    queueId: string,
-    operatorToken: string,
-    firstName?: string
-  ): Promise<IssueWalkInResponse>;
-  setQueueStatus(
-    queueId: string,
-    operatorToken: string,
-    status: QueueStatus,
-    version: number
-  ): Promise<OperatorQueue>;
+  ): Promise<PublicQueue>;
+  coldCheck(queueId: string, operatorToken: string): Promise<ColdCheckResponse>;
 }
 
 const API_MODE = (import.meta.env.VITE_API_MODE as string | undefined) === 'real' ? 'real' : 'mock';

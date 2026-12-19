@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
-import type { CreateQueueResponse } from '@shared/types';
+import { normalizeIndianPhone } from '@shared/logic/index';
+import type { CreateQueueResponse, WarmPlace } from '@shared/types';
 import { getApiClient } from '../api/client';
 import { Banner, Button, Card, Field, Screen } from '../components';
 import { useT } from '../i18n/useT';
@@ -14,20 +15,55 @@ interface NewQueuePageProps {
 
 export default function NewQueuePage({ theme, onToggleTheme, onNavigate }: NewQueuePageProps) {
   const { t } = useT();
-  const [placeName, setPlaceName] = useState('');
-  const [queueName, setQueueName] = useState('');
+  const [name, setName] = useState('');
+  const [serviceStart, setServiceStart] = useState('07:00');
   const [pin, setPin] = useState('');
-  const [errors, setErrors] = useState<{ place?: string; queue?: string; pin?: string }>({});
+  const [showOptional, setShowOptional] = useState(false);
+  const [operatorPhone, setOperatorPhone] = useState('');
+  const [coords, setCoords] = useState<{ lat: number; lon: number } | null>(null);
+  const [locMsg, setLocMsg] = useState<string | null>(null);
+  const [places, setPlaces] = useState<WarmPlace[]>([]);
+  const [errors, setErrors] = useState<{ name?: string; pin?: string; phone?: string }>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [created, setCreated] = useState<CreateQueueResponse | null>(null);
 
+  const requestLocation = () => {
+    if (!navigator.geolocation) {
+      setLocMsg(t('new.locationDenied'));
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setCoords({ lat: pos.coords.latitude, lon: pos.coords.longitude });
+        setLocMsg(t('new.locationSaved'));
+      },
+      () => setLocMsg(t('new.locationDenied')),
+      { timeout: 6000 }
+    );
+  };
+
+  const addPlace = () => {
+    if (places.length >= 5) return;
+    setPlaces((prev) => [...prev, { name: '', walkingMinutes: 3, note: '' }]);
+  };
+
+  const updatePlace = (idx: number, patch: Partial<WarmPlace>) => {
+    setPlaces((prev) => prev.map((p, i) => (i === idx ? { ...p, ...patch } : p)));
+  };
+
+  const removePlace = (idx: number) => {
+    setPlaces((prev) => prev.filter((_, i) => i !== idx));
+  };
+
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    const nextErr: { place?: string; queue?: string; pin?: string } = {};
-    if (placeName.trim().length < 2) nextErr.place = t('new.errPlace');
-    if (queueName.trim().length < 2) nextErr.queue = t('new.errQueue');
+    const nextErr: { name?: string; pin?: string; phone?: string } = {};
+    if (name.trim().length < 2) nextErr.name = t('new.errPlace');
     if (!/^\d{4}$/.test(pin.trim())) nextErr.pin = t('new.errPin');
+    if (operatorPhone.trim().length > 0 && !normalizeIndianPhone(operatorPhone)) {
+      nextErr.phone = t('new.errPhone');
+    }
     setErrors(nextErr);
     if (Object.keys(nextErr).length > 0) return;
 
@@ -35,13 +71,25 @@ export default function NewQueuePage({ theme, onToggleTheme, onNavigate }: NewQu
     setSubmitError(null);
     try {
       const api = await getApiClient();
+      const validPlaces = places
+        .filter((p) => p.name.trim().length > 0)
+        .map((p) => ({
+          name: p.name.trim(),
+          walkingMinutes: Math.max(1, Math.round(Number(p.walkingMinutes) || 1)),
+          note: p.note?.trim() || undefined,
+        }));
+
       const res = await api.createQueue({
-        placeName: placeName.trim(),
-        queueName: queueName.trim(),
+        name: name.trim(),
+        serviceStart,
         pin: pin.trim(),
+        operatorPhone: operatorPhone.trim() || undefined,
+        lat: coords?.lat,
+        lon: coords?.lon,
+        places: validPlaces,
       });
-      setOperatorSession(res.queue.id, res.operatorToken);
-      setOperatorJoinKey(res.queue.id, res.queue.joinKey);
+      setOperatorSession(res.queueId, res.operatorToken);
+      setOperatorJoinKey(res.queueId, res.joinKey);
       setCreated(res);
     } catch {
       setSubmitError(t('join.errNetworkBody'));
@@ -54,18 +102,30 @@ export default function NewQueuePage({ theme, onToggleTheme, onNavigate }: NewQu
     return (
       <Screen theme={theme} onToggleTheme={onToggleTheme} title={t('new.doneTitle')}>
         <p className="text-base text-text-muted">{t('new.doneBody')}</p>
-        <Card className="space-y-2">
-          <p className="text-lg font-bold text-text">{created.queue.placeName}</p>
-          <p className="text-sm font-medium text-text-muted">{created.queue.name}</p>
+        <Card className="space-y-1.5">
+          <p className="text-lg font-bold text-text">{created.queue.name}</p>
+          <p className="text-xs font-semibold text-text-muted">ID: {created.queueId}</p>
         </Card>
         <div className="flex flex-col gap-3">
-          <Button variant="primary" fullWidth onClick={() => onNavigate(created.posterPath)}>
+          <Button
+            variant="primary"
+            fullWidth
+            onClick={() => onNavigate(`/q/${created.queueId}/poster`)}
+          >
             {t('new.openPoster')}
           </Button>
-          <Button variant="secondary" fullWidth onClick={() => onNavigate(created.operatorPath)}>
+          <Button
+            variant="secondary"
+            fullWidth
+            onClick={() => onNavigate(`/q/${created.queueId}/operator`)}
+          >
             {t('new.openOperator')}
           </Button>
-          <Button variant="secondary" fullWidth onClick={() => onNavigate(created.boardPath)}>
+          <Button
+            variant="secondary"
+            fullWidth
+            onClick={() => onNavigate(`/q/${created.queueId}/board`)}
+          >
             {t('new.openBoard')}
           </Button>
         </div>
@@ -82,19 +142,18 @@ export default function NewQueuePage({ theme, onToggleTheme, onNavigate }: NewQu
           <Field
             label={t('new.placeLabel')}
             placeholder={t('new.placePlaceholder')}
-            value={placeName}
-            error={errors.place}
-            onInput={(e) => setPlaceName((e.target as HTMLInputElement).value)}
-            onChange={(e) => setPlaceName((e.target as HTMLInputElement).value)}
+            value={name}
+            error={errors.name}
+            onInput={(e) => setName((e.target as HTMLInputElement).value)}
+            onChange={(e) => setName((e.target as HTMLInputElement).value)}
             required
           />
           <Field
-            label={t('new.queueLabel')}
-            placeholder={t('new.queuePlaceholder')}
-            value={queueName}
-            error={errors.queue}
-            onInput={(e) => setQueueName((e.target as HTMLInputElement).value)}
-            onChange={(e) => setQueueName((e.target as HTMLInputElement).value)}
+            label={t('new.startTimeLabel')}
+            type="time"
+            value={serviceStart}
+            onInput={(e) => setServiceStart((e.target as HTMLInputElement).value)}
+            onChange={(e) => setServiceStart((e.target as HTMLInputElement).value)}
             required
           />
           <Field
@@ -115,6 +174,112 @@ export default function NewQueuePage({ theme, onToggleTheme, onNavigate }: NewQu
             required
           />
         </Card>
+
+        <Card className="space-y-3">
+          <button
+            type="button"
+            aria-expanded={showOptional}
+            onClick={() => setShowOptional((v) => !v)}
+            className="flex min-h-[48px] w-full items-center justify-between text-left text-sm font-semibold text-accent"
+          >
+            <span>{t('new.optionalHeading')}</span>
+            <span aria-hidden="true">{showOptional ? '−' : '+'}</span>
+          </button>
+
+          {showOptional ? (
+            <div className="space-y-4 pt-1">
+              <Field
+                label={t('new.opPhoneLabel')}
+                placeholder={t('new.opPhonePlaceholder')}
+                hint={t('new.opPhoneHint')}
+                type="tel"
+                inputMode="numeric"
+                maxLength={10}
+                value={operatorPhone}
+                error={errors.phone}
+                onInput={(e) =>
+                  setOperatorPhone(
+                    (e.target as HTMLInputElement).value.replace(/\D/g, '').slice(0, 10)
+                  )
+                }
+                onChange={(e) =>
+                  setOperatorPhone(
+                    (e.target as HTMLInputElement).value.replace(/\D/g, '').slice(0, 10)
+                  )
+                }
+              />
+
+              <div className="space-y-2">
+                <Button variant="secondary" fullWidth onClick={requestLocation}>
+                  {t('new.useLocation')}
+                </Button>
+                {locMsg ? <p className="text-xs text-text-muted">{locMsg}</p> : null}
+              </div>
+
+              <div className="space-y-2.5 border-t border-border pt-3">
+                <p className="text-sm font-semibold text-text">{t('new.warmPlacesLabel')}</p>
+                {places.map((p, idx) => (
+                  <div
+                    key={idx}
+                    className="space-y-2 rounded-[var(--radius-md)] border border-border bg-surface-sunken p-3"
+                  >
+                    <Field
+                      label={t('new.warmPlaceName')}
+                      value={p.name}
+                      onInput={(e) =>
+                        updatePlace(idx, { name: (e.target as HTMLInputElement).value })
+                      }
+                      onChange={(e) =>
+                        updatePlace(idx, { name: (e.target as HTMLInputElement).value })
+                      }
+                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <Field
+                        label={t('new.warmPlaceMins')}
+                        type="number"
+                        inputMode="numeric"
+                        value={String(p.walkingMinutes)}
+                        onInput={(e) =>
+                          updatePlace(idx, {
+                            walkingMinutes: Number((e.target as HTMLInputElement).value) || 1,
+                          })
+                        }
+                        onChange={(e) =>
+                          updatePlace(idx, {
+                            walkingMinutes: Number((e.target as HTMLInputElement).value) || 1,
+                          })
+                        }
+                      />
+                      <Field
+                        label={t('new.warmPlaceNote')}
+                        value={p.note ?? ''}
+                        onInput={(e) =>
+                          updatePlace(idx, { note: (e.target as HTMLInputElement).value })
+                        }
+                        onChange={(e) =>
+                          updatePlace(idx, { note: (e.target as HTMLInputElement).value })
+                        }
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => removePlace(idx)}
+                      className="min-h-[48px] text-sm font-semibold text-[var(--status-missed-ink)] underline"
+                    >
+                      {t('new.removeWarmPlace')}
+                    </button>
+                  </div>
+                ))}
+                {places.length < 5 ? (
+                  <Button variant="secondary" fullWidth onClick={addPlace}>
+                    {t('new.addWarmPlace')}
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+        </Card>
+
         <Button type="submit" variant="primary" fullWidth loading={busy}>
           {t('new.submit')}
         </Button>

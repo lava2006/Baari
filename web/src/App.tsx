@@ -64,8 +64,8 @@ export function App() {
   const path = loc.pathname;
 
   let view;
-  let activeQueueId = 'demo';
-  let activeTokenId = 'tok-demo-47';
+  let activeQueueId = 'DEMO26';
+  let activeTokenId = 'demoTok047';
 
   const joinMatch = /^\/q\/([^/]+)\/join\/?$/.exec(path);
   const opMatch = /^\/q\/([^/]+)\/operator\/?$/.exec(path);
@@ -95,6 +95,7 @@ export function App() {
         tokenId={activeTokenId}
         theme={theme}
         onToggleTheme={toggleTheme}
+        onNavigate={navigate}
         refreshSignal={refreshSignal}
       />
     );

@@ -25,15 +25,17 @@ export default function PosterPage({ queueId, theme, onToggleTheme, onNavigate }
     void (async () => {
       try {
         const api = await getApiClient();
-        setQueue(await api.getPublicQueue(queueId));
+        setQueue(await api.getQueue(queueId));
       } catch {
-        setError(t('join.errNetworkBody'));
+        setError(t('notFound.body'));
       }
     })();
   }, [queueId, t]);
 
-  const joinKey = getOperatorJoinKey(queueId) ?? (queueId === 'demo' ? 'warm2026' : '');
-  const joinPath = joinKey ? `/q/${queueId}/join?k=${encodeURIComponent(joinKey)}` : `/q/${queueId}/join`;
+  const joinKey = getOperatorJoinKey(queueId) ?? (queueId === 'DEMO26' ? 'warm2026' : '');
+  const joinPath = joinKey
+    ? `/q/${queueId}/join?k=${encodeURIComponent(joinKey)}`
+    : `/q/${queueId}/join`;
   const fullJoinUrl =
     typeof window !== 'undefined' ? `${window.location.origin}${joinPath}` : joinPath;
 
@@ -57,22 +59,24 @@ export default function PosterPage({ queueId, theme, onToggleTheme, onNavigate }
 
       {error ? <Banner tone="error">{error}</Banner> : null}
 
-      {/* A4 printable poster sheet — high contrast & B/W-safe */}
-      <Card className="baari-poster-sheet space-y-6 bg-white text-[#0B1020] border-2 border-[#0B1020] p-6 sm:p-10 text-center">
+      <Card
+        className="baari-poster-sheet space-y-6 border-2 p-6 text-center sm:p-10"
+        style={{ backgroundColor: '#FFFFFF', borderColor: '#0B1020', color: '#0B1020' }}
+      >
         <div className="space-y-1">
-          <p className="text-sm font-extrabold tracking-[0.2em] uppercase text-[#0B1020]">
+          <p className="text-sm font-extrabold tracking-[0.2em] text-[#0B1020] uppercase">
             BAARI · बारी
           </p>
-          <h2 className="text-2xl sm:text-3xl font-extrabold text-[#0B1020]">
-            {queue?.placeName ?? t('common.loading')}
+          <h2 className="text-2xl font-extrabold text-[#0B1020] sm:text-3xl">
+            {queue?.name ?? t('common.loading')}
           </h2>
-          {queue?.name ? <p className="text-base font-semibold text-[#334155]">{queue.name}</p> : null}
         </div>
 
         <BilingualLine
           en="Hold your place in line without standing in it."
           hi="लाइन में खड़े हुए बिना अपनी जगह पक्की करें।"
           className="text-lg font-bold text-[#0B1020]"
+          mutedClassName="text-[#334155]"
         />
 
         <div className="flex flex-col items-center gap-2 py-2">
@@ -80,7 +84,7 @@ export default function PosterPage({ queueId, theme, onToggleTheme, onNavigate }
             <QrCodeBox
               value={fullJoinUrl}
               size={260}
-              label={`QR code for ${queue?.placeName ?? queueId}`}
+              label={`QR code for ${queue?.name ?? queueId}`}
               className="border-4 border-[#0B1020] p-4"
             />
           </Suspense>
@@ -88,8 +92,7 @@ export default function PosterPage({ queueId, theme, onToggleTheme, onNavigate }
           <p className="text-xs font-semibold text-[#334155]">{t('poster.noApp')}</p>
         </div>
 
-        {/* 3 steps English + Hindi */}
-        <ol className="mx-auto max-w-md space-y-3 text-left border-t-2 border-[#0B1020] pt-5">
+        <ol className="mx-auto max-w-md space-y-3 border-t-2 border-[#0B1020] pt-5 text-left">
           <li className="flex gap-3">
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-2 border-[#0B1020] text-base font-extrabold">
               1
@@ -98,6 +101,7 @@ export default function PosterPage({ queueId, theme, onToggleTheme, onNavigate }
               en="Scan this QR code with your phone camera."
               hi="अपने फोन के कैमरे से यह QR कोड स्कैन करें।"
               className="font-semibold text-[#0B1020]"
+              mutedClassName="text-[#334155]"
             />
           </li>
           <li className="flex gap-3">
@@ -108,6 +112,7 @@ export default function PosterPage({ queueId, theme, onToggleTheme, onNavigate }
               en="Tap “Take a number” — no app install needed."
               hi="“नंबर लें” दबाएं — कोई ऐप डाउनलोड नहीं करना।"
               className="font-semibold text-[#0B1020]"
+              mutedClassName="text-[#334155]"
             />
           </li>
           <li className="flex gap-3">
@@ -115,9 +120,10 @@ export default function PosterPage({ queueId, theme, onToggleTheme, onNavigate }
               3
             </span>
             <BilingualLine
-              en="Wait somewhere warm. Come back when your phone alerts you."
-              hi="किसी गर्म जगह इंतज़ार करें। अलर्ट आने पर काउंटर पर आएं।"
+              en="Wait indoors. Come back when your phone alerts you."
+              hi="अंदर इंतज़ार करें। अलर्ट आने पर गेट पर आएं।"
               className="font-semibold text-[#0B1020]"
+              mutedClassName="text-[#334155]"
             />
           </li>
         </ol>

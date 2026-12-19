@@ -1,58 +1,48 @@
-import { CONFIG, TTL_SECONDS } from '@shared/config';
+import {
+  buildTurnNearSms,
+  callNext as logicCallNext,
+  computeEstimate,
+  computeTurnProgress,
+  countWaiting,
+  deriveTokenViewState,
+  formatColdNightBanner,
+  generateJoinKey,
+  generateQueueId,
+  generateTokenId,
+  markMissedAndCallNext,
+  nextServiceStartIso,
+  normalizeIndianPhone,
+  peopleAhead,
+  recallToken as logicRecallToken,
+  sortWaitingQueue,
+  startServing,
+  ttlFromNow,
+} from '@shared/logic/index';
 import type {
   DisplayTokenState,
   OperatorQueue,
   PublicQueue,
   PublicToken,
-  QueueStatus,
-  TokenStatus,
+  Queue,
+  Token,
   TokenView,
   WarmPlace,
-  WeatherInfo,
 } from '@shared/types';
 import { ApiError, type BaariApiClient } from './client';
 
-const STORE_KEY = 'baari:mock-db-v1';
+const STORE_KEY = 'baari:mock-db-v2';
 const LOCKOUT_MAX_ATTEMPTS = 5;
 
-interface MockQueueRecord {
-  id: string;
-  placeName: string;
-  name: string;
-  joinKey: string;
-  pin: string;
-  status: QueueStatus;
-  version: number;
-  nextNumber: number;
-  nowServing: number;
-  secondsPerToken: number | null;
-  lastServedAt: string | null;
-  createdAt: string;
-  updatedAt: string;
-  recentCalls: number[];
+interface MockQueueEntry extends Queue {
+  /** Dev-only plaintext PIN for mock login check (never returned in API responses). */
+  mockPin: string;
   failedPinAttempts: number;
   lockedUntil: number | null;
-  weather: WeatherInfo;
-}
-
-interface MockTokenRecord {
-  id: string;
-  queueId: string;
-  number: number;
-  status: TokenStatus;
-  firstName?: string;
-  phone?: string;
-  alertSent: boolean;
-  recalled?: boolean;
-  walkIn?: boolean;
-  createdAt: string;
-  updatedAt: string;
-  ttl: number;
 }
 
 interface MockDb {
-  queues: Record<string, MockQueueRecord>;
-  tokens: Record<string, MockTokenRecord>;
+  queues: Record<string, MockQueueEntry>;
+  tokens: Record<string, Token>;
   flags: {
     offline: boolean;
     conflictOnce: boolean;
@@ -60,28 +50,16 @@ interface MockDb {
   };
 }
 
-const DEFAULT_WARM_PLACES: WarmPlace[] = [
+const DEMO_PLACES: WarmPlace[] = [
   {
-    id: 'wp-1',
     name: 'Gate 2 Night Shelter (Rain Basera)',
-    nameHi: 'गेट 2 रैन बसेरा',
-    distance: '180 m · 3 min walk',
-    distanceHi: '180 मीटर · 3 मिनट पैदल',
-    openHours: 'Open all night (6 PM – 8 AM)',
-    openHoursHi: 'पूरी रात खुला (शाम 6 – सुबह 8)',
+    walkingMinutes: 3,
     note: 'Warm mats, drinking water, seating inside.',
-    noteHi: 'अंदर बैठने की जगह, कंबल और पीने का पानी।',
   },
   {
-    id: 'wp-2',
     name: 'OPD Waiting Hall Annex',
-    nameHi: 'ओपीडी प्रतीक्षा कक्ष',
-    distance: '90 m · 2 min walk',
-    distanceHi: '90 मीटर · 2 मिनट पैदल',
-    openHours: 'Open 24 hours',
-    openHoursHi: '24 घंटे खुला',
+    walkingMinutes: 2,
     note: 'Covered indoor benches near pharmacy gate.',
-    noteHi: 'दवा खिड़की के पास छत के नीचे बेंच।',
   },
 ];
 
@@ -89,58 +67,53 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-function nowTtl(): number {
-  return Math.floor(Date.now() / 1000) + TTL_SECONDS;
-}
-
 function createSeedDb(): MockDb {
-  const ts = nowIso();
-  const tokens: Record<string, MockTokenRecord> = {};
+  const now = new Date();
+  const ts = now.toISOString();
+  const ttl = ttlFromNow(now);
+  const tokens: Record<string, Token> = {};
 
   for (let n = 1; n <= 47; n += 1) {
-    let status: TokenStatus = 'waiting';
-    if (n < 32) status = 'served';
-    else if (n === 32) status = 'your_turn';
-    else if (n <= 42) status = 'get_ready';
-
-    const id = n === 47 ? 'tok-demo-47' : `tok-demo-${n}`;
-    tokens[id] = {
-      id,
-      queueId: 'demo',
+    const tokenId = n === 47 ? 'demoTok047' : `demoTok${String(n).padStart(3, '0')}`;
+    const isServed = n < 32;
+    const isCalled = n === 32;
+    tokens[tokenId] = {
+      tokenId,
+      queueId: 'DEMO26',
       number: n,
-      status,
-      firstName: n === 47 ? 'Meera' : n === 32 ? 'Ramesh' : undefined,
-      alertSent: n <= 42,
-      createdAt: ts,
-      updatedAt: ts,
-      ttl: nowTtl(),
+      status: isServed ? 'served' : isCalled ? 'called' : 'waiting',
+      recalled: false,
+      name: n === 47 ? 'Meera' : n === 32 ? 'Ramesh' : undefined,
+      lang: 'en',
+      issuedBy: 'self',
+      joinedAt: new Date(now.getTime() - (60 - n) * 60_000).toISOString(),
+      calledAt: isServed || isCalled ? new Date(now.getTime() - (33 - n) * 120_000).toISOString() : null,
+      servedAt: isServed ? new Date(now.getTime() - (32 - n) * 120_000).toISOString() : null,
+      alertedAt: n <= 42 ? ts : null,
+      ttl,
     };
   }
 
   return {
     queues: {
-      demo: {
-        id: 'demo',
-        placeName: 'AIIMS Gate 2 — General OPD',
-        name: 'Morning Registration',
+      DEMO26: {
+        queueId: 'DEMO26',
+        name: 'AIIMS Gate 2 — General OPD',
+        serviceStart: nextServiceStartIso('07:00', now),
+        status: 'serving',
         joinKey: 'warm2026',
-        pin: '1234',
-        status: 'open',
-        version: 32,
+        pinHash: 'mock-salted-hash',
+        mockPin: '1234',
         nextNumber: 48,
         nowServing: 32,
-        secondsPerToken: CONFIG.DEFAULT_SECONDS_PER_TOKEN,
-        lastServedAt: ts,
+        version: 32,
+        coldNight: true,
+        coldLowC: 6,
+        places: DEMO_PLACES,
         createdAt: ts,
-        updatedAt: ts,
-        recentCalls: [32, 31, 30, 29, 28],
+        ttl,
         failedPinAttempts: 0,
         lockedUntil: null,
-        weather: {
-          temperatureC: 6,
-          isColdNight: true,
-          updatedAt: ts,
-        },
       },
     },
     tokens,
@@ -171,7 +144,7 @@ function writeDb(db: MockDb): void {
     window.localStorage.setItem(STORE_KEY, JSON.stringify(db));
     window.dispatchEvent(new CustomEvent('baari:mock-updated'));
   } catch {
-    /* ignore quota errors */
+    /* ignore storage errors */
   }
 }
 
@@ -181,145 +154,63 @@ function assertOnline(db: MockDb): void {
   }
 }
 
-function toPublicToken(t: MockTokenRecord): PublicToken {
-  const { phone: _phone, ...pub } = t;
+function toPublicToken(t: Token): PublicToken {
+  const { phone: _phone, ...rest } = t;
   void _phone;
-  return pub;
+  return rest;
 }
 
-function queueTokens(db: MockDb, queueId: string): MockTokenRecord[] {
-  return Object.values(db.tokens)
-    .filter((t) => t.queueId === queueId)
-    .sort((a, b) => {
-      if (Boolean(a.recalled) !== Boolean(b.recalled)) return a.recalled ? -1 : 1;
-      return a.number - b.number;
-    });
+function tokensForQueue(db: MockDb, queueId: string): Token[] {
+  return Object.values(db.tokens).filter((t) => t.queueId === queueId);
 }
 
-function toPublicQueue(db: MockDb, q: MockQueueRecord): PublicQueue {
-  const waitingCount = Object.values(db.tokens).filter(
-    (t) =>
-      t.queueId === q.id && (t.status === 'waiting' || t.status === 'get_ready')
-  ).length;
+function toPublicQueue(db: MockDb, q: MockQueueEntry): PublicQueue {
+  const toks = tokensForQueue(db, q.queueId);
   return {
-    id: q.id,
+    queueId: q.queueId,
     name: q.name,
-    placeName: q.placeName,
     status: q.status,
     nowServing: q.nowServing,
-    waitingCount,
-    nextNumber: q.nextNumber,
-    secondsPerToken: q.secondsPerToken,
-    lastServedAt: q.lastServedAt,
-    updatedAt: q.updatedAt,
+    waitingCount: countWaiting(toks),
+    serviceStart: q.serviceStart,
+    coldNight: q.coldNight,
+    coldLowC: q.coldLowC,
+    places: q.places,
   };
 }
 
-function toOperatorQueue(db: MockDb, q: MockQueueRecord): OperatorQueue {
-  const all = queueTokens(db, q.id);
-  const waitingTokens = all
-    .filter((t) => t.status === 'waiting' || t.status === 'get_ready')
-    .map((t) => ({
-      number: t.number,
-      firstName: t.firstName,
-      recalled: t.recalled,
-      walkIn: t.walkIn,
-      status: t.status,
-    }));
-  const missedNumbers = all
+function toOperatorQueue(db: MockDb, q: MockQueueEntry): OperatorQueue {
+  const toks = tokensForQueue(db, q.queueId);
+  const waitingOrdered = sortWaitingQueue(toks).map((t) => ({
+    number: t.number,
+    name: t.name,
+    recalled: t.recalled,
+    issuedBy: t.issuedBy,
+  }));
+  const missedNumbers = toks
     .filter((t) => t.status === 'missed')
     .map((t) => t.number)
     .sort((a, b) => a - b);
-  const servedCount = all.filter((t) => t.status === 'served').length;
 
   return {
     ...toPublicQueue(db, q),
     version: q.version,
     joinKey: q.joinKey,
-    servedCount,
+    nextNumber: q.nextNumber,
+    servedCount: toks.filter((t) => t.status === 'served').length,
     missedNumbers,
-    waitingTokens,
-    recentCalls: q.recentCalls.slice(0, 6),
-    weather: q.weather,
-    warmPlaces: DEFAULT_WARM_PLACES,
-  };
-}
-
-function recomputeWaitingAlerts(db: MockDb, queueId: string): void {
-  const waiting = queueTokens(db, queueId).filter(
-    (t) => t.status === 'waiting' || t.status === 'get_ready'
-  );
-  waiting.forEach((tok, idx) => {
-    const peopleAhead = idx + 1;
-    if (peopleAhead <= CONFIG.ALERT_WINDOW) {
-      tok.status = 'get_ready';
-      tok.alertSent = true;
-    } else if (!tok.alertSent) {
-      tok.status = 'waiting';
-    }
-  });
-}
-
-function buildTokenView(db: MockDb, tok: MockTokenRecord): TokenView {
-  const q = db.queues[tok.queueId];
-  if (!q) throw new ApiError(404, 'QUEUE_NOT_FOUND', 'Queue not found.');
-
-  const waiting = queueTokens(db, q.id).filter(
-    (t) => t.status === 'waiting' || t.status === 'get_ready'
-  );
-  const posIdx = waiting.findIndex((t) => t.id === tok.id);
-  const peopleAhead =
-    tok.status === 'your_turn' || tok.status === 'served'
-      ? 0
-      : posIdx >= 0
-        ? posIdx + 1
-        : Math.max(0, tok.number - q.nowServing);
-
-  const isTerminal =
-    tok.status === 'served' || tok.status === 'missed' || tok.status === 'closed';
-  const lastServedAgeMs = q.lastServedAt ? Date.now() - Date.parse(q.lastServedAt) : Infinity;
-  const isStale = db.flags.staleServing || lastServedAgeMs > 15 * 60 * 1000;
-
-  let estimatedWaitSeconds: number | null = null;
-  let estimateHiddenReason: TokenView['estimateHiddenReason'] = null;
-
-  if (q.status === 'paused') {
-    estimateHiddenReason = 'paused';
-  } else if (isTerminal || tok.status === 'your_turn') {
-    estimateHiddenReason = 'terminal';
-  } else if (q.nowServing === 0) {
-    estimateHiddenReason = 'not_started';
-  } else if (isStale) {
-    estimateHiddenReason = 'stale';
-  } else {
-    const pace = q.secondsPerToken ?? CONFIG.DEFAULT_SECONDS_PER_TOKEN;
-    estimatedWaitSeconds = Math.max(0, peopleAhead * pace);
-  }
-
-  const totalSpan = Math.max(1, tok.number - Math.max(1, tok.number - 20));
-  const rawProgress =
-    tok.status === 'your_turn' || tok.status === 'served'
-      ? 1
-      : tok.status === 'missed' || tok.status === 'closed'
-        ? 0
-        : Math.max(0.06, Math.min(0.95, 1 - peopleAhead / Math.max(totalSpan, peopleAhead + 4)));
-
-  return {
-    token: toPublicToken(tok),
-    queue: toPublicQueue(db, q),
-    peopleAhead,
-    estimatedWaitSeconds,
-    estimateHiddenReason,
-    progress: rawProgress,
-    weather: q.weather,
-    warmPlaces: DEFAULT_WARM_PLACES,
+    waitingTokens: waitingOrdered,
+    operatorPhone: q.operatorPhone,
+    lat: q.lat,
+    lon: q.lon,
     updatedAt: nowIso(),
   };
 }
 
-function makeShortId(prefix: string): string {
-  const rand = Math.random().toString(36).slice(2, 8);
-  return `${prefix}-${rand}`;
+function saveOutcomeTokens(db: MockDb, updatedTokens: Token[]): void {
+  for (const t of updatedTokens) {
+    db.tokens[t.tokenId] = t;
+  }
 }
 
 export function createMockClient(): BaariApiClient {
@@ -329,162 +220,90 @@ export function createMockClient(): BaariApiClient {
     async createQueue(input) {
       const db = readDb();
       assertOnline(db);
-      const id = makeShortId('q');
-      const joinKey = makeShortId('k').slice(2, 10);
-      const ts = nowIso();
-      const q: MockQueueRecord = {
-        id,
-        placeName: input.placeName.trim(),
-        name: input.queueName.trim(),
-        joinKey,
-        pin: input.pin.trim(),
+      const name = input.name.trim();
+      if (name.length < 2) {
+        throw new ApiError(400, 'BAD_INPUT', 'Place name is required.');
+      }
+      if (!/^\d{4}$/.test(input.pin.trim())) {
+        throw new ApiError(400, 'BAD_INPUT', 'PIN must be 4 digits.');
+      }
+      const normalizedOpPhone = input.operatorPhone
+        ? normalizeIndianPhone(input.operatorPhone)
+        : null;
+      if (input.operatorPhone && !normalizedOpPhone) {
+        throw new ApiError(400, 'BAD_INPUT', 'Invalid operator phone number.');
+      }
+
+      const now = new Date();
+      const queueId = generateQueueId();
+      const joinKey = generateJoinKey();
+      const q: MockQueueEntry = {
+        queueId,
+        name,
+        serviceStart: nextServiceStartIso(input.serviceStart, now),
         status: 'open',
-        version: 1,
+        joinKey,
+        pinHash: `mock-hash-${input.pin}`,
+        mockPin: input.pin.trim(),
         nextNumber: 1,
         nowServing: 0,
-        secondsPerToken: CONFIG.DEFAULT_SECONDS_PER_TOKEN,
-        lastServedAt: null,
-        createdAt: ts,
-        updatedAt: ts,
-        recentCalls: [],
+        version: 1,
+        operatorPhone: normalizedOpPhone ?? undefined,
+        lat: input.lat,
+        lon: input.lon,
+        coldNight: false,
+        coldLowC: null,
+        places: (input.places ?? []).slice(0, 5),
+        createdAt: now.toISOString(),
+        ttl: ttlFromNow(now),
         failedPinAttempts: 0,
         lockedUntil: null,
-        weather: {
-          temperatureC: 6,
-          isColdNight: true,
-          updatedAt: ts,
-        },
       };
-      db.queues[id] = q;
+      db.queues[queueId] = q;
       writeDb(db);
+
       return {
-        queue: toOperatorQueue(db, q),
-        operatorToken: `mock-op-${id}-${Date.now()}`,
-        joinPath: `/q/${id}/join?k=${joinKey}`,
-        posterPath: `/q/${id}/poster`,
-        boardPath: `/q/${id}/board`,
-        operatorPath: `/q/${id}/operator`,
-      };
-    },
-
-    async getPublicQueue(queueId) {
-      const db = readDb();
-      assertOnline(db);
-      const q = db.queues[queueId];
-      if (!q) throw new ApiError(404, 'QUEUE_NOT_FOUND', 'Queue not found.');
-      return toPublicQueue(db, q);
-    },
-
-    async joinQueue(queueId, joinKey, input) {
-      const db = readDb();
-      assertOnline(db);
-      const q = db.queues[queueId];
-      if (!q) throw new ApiError(404, 'QUEUE_NOT_FOUND', 'Queue not found.');
-      if (q.joinKey !== joinKey) {
-        throw new ApiError(403, 'INVALID_KEY', 'This QR link key is not valid.');
-      }
-
-      if (input.existingTokenId) {
-        const existing = db.tokens[input.existingTokenId];
-        if (existing && existing.queueId === queueId) {
-          return {
-            tokenId: existing.id,
-            token: toPublicToken(existing),
-            queue: toPublicQueue(db, q),
-            alreadyJoined: true,
-          };
-        }
-      }
-
-      const cleanPhone = input.phone?.replace(/\D/g, '') || undefined;
-      if (cleanPhone) {
-        const byPhone = Object.values(db.tokens).find(
-          (t) => t.queueId === queueId && t.phone === cleanPhone
-        );
-        if (byPhone) {
-          return {
-            tokenId: byPhone.id,
-            token: toPublicToken(byPhone),
-            queue: toPublicQueue(db, q),
-            alreadyJoined: true,
-          };
-        }
-      }
-
-      if (q.status === 'closed') {
-        throw new ApiError(409, 'QUEUE_CLOSED', 'This queue is closed for today.');
-      }
-
-      const num = q.nextNumber;
-      q.nextNumber += 1;
-      q.version += 1;
-      q.updatedAt = nowIso();
-
-      const ts = nowIso();
-      const id = makeShortId('tok');
-      const tok: MockTokenRecord = {
-        id,
         queueId,
-        number: num,
-        status: 'waiting',
-        firstName: input.firstName?.trim() || undefined,
-        phone: cleanPhone,
-        alertSent: false,
-        createdAt: ts,
-        updatedAt: ts,
-        ttl: nowTtl(),
-      };
-      db.tokens[id] = tok;
-      if (q.nowServing > 0) {
-        recomputeWaitingAlerts(db, queueId);
-      }
-      writeDb(db);
-
-      return {
-        tokenId: id,
-        token: toPublicToken(tok),
+        joinKey,
+        operatorToken: `mock-op-${queueId}-${Date.now()}`,
         queue: toPublicQueue(db, q),
-        alreadyJoined: false,
       };
     },
 
-    async getTokenView(tokenId) {
-      const db = readDb();
-      assertOnline(db);
-      const tok = db.tokens[tokenId];
-      if (!tok) throw new ApiError(404, 'TOKEN_NOT_FOUND', 'Token not found.');
-      return buildTokenView(db, tok);
-    },
-
-    async loginOperator(queueId, pin) {
+    async login(queueId, pin) {
       const db = readDb();
       assertOnline(db);
       const q = db.queues[queueId];
-      if (!q) throw new ApiError(404, 'QUEUE_NOT_FOUND', 'Queue not found.');
-
+      if (!q) throw new ApiError(404, 'NOT_FOUND', 'Queue not found.');
       if (q.lockedUntil && q.lockedUntil > Date.now()) {
-        throw new ApiError(429, 'LOCKED_OUT', 'Too many wrong attempts. Try again in 2 minutes.');
+        throw new ApiError(401, 'LOCKED_OUT', 'Too many wrong attempts. Try again in 2 minutes.');
       }
-
-      if (q.pin !== pin) {
+      if (q.mockPin !== pin) {
         q.failedPinAttempts += 1;
         if (q.failedPinAttempts >= LOCKOUT_MAX_ATTEMPTS) {
-          q.lockedUntil = Date.now() + 2 * 60 * 1000;
+          q.lockedUntil = Date.now() + 2 * 60_000;
           q.failedPinAttempts = 0;
           writeDb(db);
-          throw new ApiError(429, 'LOCKED_OUT', 'Too many wrong attempts. Locked for 2 minutes.');
+          throw new ApiError(401, 'LOCKED_OUT', 'Too many wrong attempts. Try again in 2 minutes.');
         }
         writeDb(db);
-        throw new ApiError(401, 'WRONG_PIN', 'Incorrect PIN. Please try again.');
+        throw new ApiError(401, 'BAD_PIN', 'Incorrect PIN.');
       }
-
       q.failedPinAttempts = 0;
       q.lockedUntil = null;
       writeDb(db);
       return {
         operatorToken: `mock-op-${queueId}-${Date.now()}`,
-        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+        joinKey: q.joinKey,
       };
+    },
+
+    async getQueue(queueId) {
+      const db = readDb();
+      assertOnline(db);
+      const q = db.queues[queueId];
+      if (!q) throw new ApiError(404, 'NOT_FOUND', 'Queue not found.');
+      return toPublicQueue(db, q);
     },
 
     async getOperatorQueue(queueId, _operatorToken) {
@@ -492,35 +311,153 @@ export function createMockClient(): BaariApiClient {
       const db = readDb();
       assertOnline(db);
       const q = db.queues[queueId];
-      if (!q) throw new ApiError(404, 'QUEUE_NOT_FOUND', 'Queue not found.');
+      if (!q) throw new ApiError(404, 'NOT_FOUND', 'Queue not found.');
       return toOperatorQueue(db, q);
     },
 
-    async startServing(queueId, _operatorToken, version) {
+    async joinQueue(queueId, input) {
+      const db = readDb();
+      assertOnline(db);
+      const q = db.queues[queueId];
+      if (!q) throw new ApiError(404, 'NOT_FOUND', 'Queue not found.');
+      if (q.joinKey !== input.joinKey) {
+        throw new ApiError(403, 'BAD_JOIN_KEY', 'This QR link key is not valid.');
+      }
+
+      if (input.existingTokenId) {
+        const existing = db.tokens[input.existingTokenId];
+        if (existing && existing.queueId === queueId) {
+          return { tokenId: existing.tokenId, number: existing.number, alreadyJoined: true };
+        }
+      }
+
+      let normalizedPhone: string | undefined;
+      if (input.phone && input.phone.trim().length > 0) {
+        const p = normalizeIndianPhone(input.phone);
+        if (!p) throw new ApiError(400, 'BAD_PHONE', 'Enter a valid 10-digit mobile number.');
+        normalizedPhone = p;
+        const dup = Object.values(db.tokens).find(
+          (t) => t.queueId === queueId && t.phone === normalizedPhone
+        );
+        if (dup) {
+          return { tokenId: dup.tokenId, number: dup.number, alreadyJoined: true };
+        }
+      }
+
+      if (q.status === 'closed') {
+        throw new ApiError(409, 'QUEUE_CLOSED', 'This queue is closed.');
+      }
+
+      const now = new Date();
+      const number = q.nextNumber;
+      q.nextNumber += 1;
+      q.version += 1;
+      const tokenId = generateTokenId();
+      db.tokens[tokenId] = {
+        tokenId,
+        queueId,
+        number,
+        status: 'waiting',
+        recalled: false,
+        name: input.name?.trim() || undefined,
+        phone: normalizedPhone,
+        lang: input.lang ?? 'en',
+        issuedBy: 'self',
+        joinedAt: now.toISOString(),
+        calledAt: null,
+        servedAt: null,
+        alertedAt: null,
+        ttl: ttlFromNow(now),
+      };
+      writeDb(db);
+      return { tokenId, number, alreadyJoined: false };
+    },
+
+    async issueToken(queueId, _operatorToken, input) {
       void _operatorToken;
       const db = readDb();
       assertOnline(db);
       const q = db.queues[queueId];
-      if (!q) throw new ApiError(404, 'QUEUE_NOT_FOUND', 'Queue not found.');
-      if (q.version !== version) {
-        throw new ApiError(409, 'VERSION_CONFLICT', 'Queue updated elsewhere.');
+      if (!q) throw new ApiError(404, 'NOT_FOUND', 'Queue not found.');
+      if (q.status === 'closed') throw new ApiError(409, 'QUEUE_CLOSED', 'This queue is closed.');
+
+      let normalizedPhone: string | undefined;
+      if (input.phone && input.phone.trim().length > 0) {
+        const p = normalizeIndianPhone(input.phone);
+        if (!p) throw new ApiError(400, 'BAD_PHONE', 'Enter a valid 10-digit mobile number.');
+        normalizedPhone = p;
       }
-      const next = queueTokens(db, queueId).find(
-        (t) => t.status === 'waiting' || t.status === 'get_ready'
-      );
-      if (next) {
-        next.status = 'your_turn';
-        next.updatedAt = nowIso();
-        q.nowServing = next.number;
-        q.lastServedAt = nowIso();
-        q.recentCalls = [next.number, ...q.recentCalls.filter((n) => n !== next.number)].slice(0, 6);
-        recomputeWaitingAlerts(db, queueId);
-      }
-      q.status = 'open';
+
+      const now = new Date();
+      const number = q.nextNumber;
+      q.nextNumber += 1;
       q.version += 1;
-      q.updatedAt = nowIso();
+      const tokenId = generateTokenId();
+      db.tokens[tokenId] = {
+        tokenId,
+        queueId,
+        number,
+        status: 'waiting',
+        recalled: false,
+        name: input.name?.trim() || undefined,
+        phone: normalizedPhone,
+        lang: input.lang ?? 'en',
+        issuedBy: 'operator',
+        joinedAt: now.toISOString(),
+        calledAt: null,
+        servedAt: null,
+        alertedAt: null,
+        ttl: ttlFromNow(now),
+      };
       writeDb(db);
-      return toOperatorQueue(db, q);
+      return { tokenId, number };
+    },
+
+    async getToken(tokenId) {
+      const db = readDb();
+      assertOnline(db);
+      const tok = db.tokens[tokenId];
+      if (!tok) throw new ApiError(404, 'NOT_FOUND', 'Token not found.');
+      const q = db.queues[tok.queueId];
+      if (!q) throw new ApiError(404, 'NOT_FOUND', 'Queue not found.');
+
+      const toks = tokensForQueue(db, q.queueId);
+      const ahead = peopleAhead(toks, tok.tokenId);
+      const displayState = deriveTokenViewState(q.status, tok, ahead);
+      const waitingCount = countWaiting(toks);
+
+      // Simulate stale serving clock when Scenario Panel toggles Stale mode
+      const effectiveNow = db.flags.staleServing
+        ? new Date(Date.now() + 20 * 60_000)
+        : new Date();
+      const est = computeEstimate({
+        queueStatus: q.status,
+        serviceStart: q.serviceStart,
+        peopleAhead: ahead,
+        tokens: toks,
+        now: effectiveNow,
+      });
+
+      return {
+        tokenId: tok.tokenId,
+        number: tok.number,
+        status: tok.status,
+        displayState,
+        recalled: tok.recalled,
+        name: tok.name,
+        nowServing: q.nowServing,
+        peopleAhead: ahead,
+        estimatedAt: est.estimatedAt,
+        beBackBy: est.beBackBy,
+        estimatedLabel: est.estimatedLabel,
+        beBackByLabel: est.beBackByLabel,
+        estimateUnavailableReason: est.unavailableReason,
+        secondsPerToken: est.secondsPerToken,
+        alertedAt: tok.alertedAt,
+        progress: computeTurnProgress(displayState, ahead, waitingCount),
+        queue: toPublicQueue(db, q),
+        updatedAt: nowIso(),
+      } satisfies TokenView;
     },
 
     async callNext(queueId, _operatorToken, version) {
@@ -528,147 +465,126 @@ export function createMockClient(): BaariApiClient {
       const db = readDb();
       assertOnline(db);
       const q = db.queues[queueId];
-      if (!q) throw new ApiError(404, 'QUEUE_NOT_FOUND', 'Queue not found.');
+      if (!q) throw new ApiError(404, 'NOT_FOUND', 'Queue not found.');
 
       if (db.flags.conflictOnce) {
         db.flags.conflictOnce = false;
         writeDb(db);
         throw new ApiError(409, 'VERSION_CONFLICT', 'Queue updated on another screen.');
       }
-
       if (q.version !== version) {
         throw new ApiError(409, 'VERSION_CONFLICT', 'Queue updated on another screen.');
       }
 
-      const current = Object.values(db.tokens).find(
-        (t) => t.queueId === queueId && t.status === 'your_turn'
-      );
-      if (current) {
-        current.status = 'served';
-        current.updatedAt = nowIso();
+      const toks = tokensForQueue(db, queueId);
+      const outcome = q.status === 'open' ? startServing(q, toks) : logicCallNext(q, toks);
+      db.queues[queueId] = { ...q, ...outcome.queue };
+      saveOutcomeTokens(db, outcome.tokens);
+
+      for (const alerted of outcome.alertedTokens) {
+        if (alerted.phone) {
+          console.info(
+            '[mock-sms]',
+            buildTurnNearSms({
+              lang: alerted.lang,
+              tokenNumber: alerted.number,
+              place: q.name,
+              peopleAhead: peopleAhead(outcome.tokens, alerted.tokenId),
+              link: `${window.location.origin}/t/${alerted.tokenId}`,
+            })
+          );
+        }
       }
 
-      const next = queueTokens(db, queueId).find(
-        (t) => t.status === 'waiting' || t.status === 'get_ready'
-      );
-      let calledToken: PublicToken | null = null;
-      if (next) {
-        next.status = 'your_turn';
-        next.recalled = false;
-        next.updatedAt = nowIso();
-        q.nowServing = next.number;
-        q.lastServedAt = nowIso();
-        q.recentCalls = [next.number, ...q.recentCalls.filter((n) => n !== next.number)].slice(0, 6);
-        calledToken = toPublicToken(next);
-        recomputeWaitingAlerts(db, queueId);
-      }
-
-      q.version += 1;
-      q.updatedAt = nowIso();
       writeDb(db);
-      return { queue: toOperatorQueue(db, q), calledToken };
-    },
-
-    async markMissed(queueId, _operatorToken, tokenNumber, version) {
-      void _operatorToken;
-      const db = readDb();
-      assertOnline(db);
-      const q = db.queues[queueId];
-      if (!q) throw new ApiError(404, 'QUEUE_NOT_FOUND', 'Queue not found.');
-      if (q.version !== version) {
-        throw new ApiError(409, 'VERSION_CONFLICT', 'Queue updated on another screen.');
-      }
-      const target = Object.values(db.tokens).find(
-        (t) => t.queueId === queueId && t.number === tokenNumber
-      );
-      if (target) {
-        target.status = 'missed';
-        target.updatedAt = nowIso();
-      }
-      q.version += 1;
-      q.updatedAt = nowIso();
-      writeDb(db);
-      return toOperatorQueue(db, q);
-    },
-
-    async recallToken(queueId, _operatorToken, tokenNumber, version) {
-      void _operatorToken;
-      const db = readDb();
-      assertOnline(db);
-      const q = db.queues[queueId];
-      if (!q) throw new ApiError(404, 'QUEUE_NOT_FOUND', 'Queue not found.');
-      if (q.version !== version) {
-        throw new ApiError(409, 'VERSION_CONFLICT', 'Queue updated on another screen.');
-      }
-      const target = Object.values(db.tokens).find(
-        (t) => t.queueId === queueId && t.number === tokenNumber
-      );
-      if (!target) {
-        throw new ApiError(404, 'TOKEN_NOT_FOUND', 'Token number not found.');
-      }
-      target.status = 'get_ready';
-      target.recalled = true;
-      target.alertSent = true;
-      target.updatedAt = nowIso();
-      recomputeWaitingAlerts(db, queueId);
-      q.version += 1;
-      q.updatedAt = nowIso();
-      writeDb(db);
-      return toOperatorQueue(db, q);
-    },
-
-    async issueWalkIn(queueId, _operatorToken, firstName) {
-      void _operatorToken;
-      const db = readDb();
-      assertOnline(db);
-      const q = db.queues[queueId];
-      if (!q) throw new ApiError(404, 'QUEUE_NOT_FOUND', 'Queue not found.');
-      const num = q.nextNumber;
-      q.nextNumber += 1;
-      q.version += 1;
-      q.updatedAt = nowIso();
-      const ts = nowIso();
-      const id = makeShortId('tok');
-      const tok: MockTokenRecord = {
-        id,
-        queueId,
-        number: num,
-        status: 'waiting',
-        firstName: firstName?.trim() || undefined,
-        walkIn: true,
-        alertSent: false,
-        createdAt: ts,
-        updatedAt: ts,
-        ttl: nowTtl(),
+      return {
+        queueEmpty: outcome.queueEmpty,
+        nowServing: outcome.queue.nowServing,
+        calledToken: outcome.calledToken ? toPublicToken(outcome.calledToken) : null,
+        alertedTokenIds: outcome.alertedTokens.map((t) => t.tokenId),
+        version: outcome.queue.version,
       };
-      db.tokens[id] = tok;
-      if (q.nowServing > 0) recomputeWaitingAlerts(db, queueId);
-      writeDb(db);
-      return { queue: toOperatorQueue(db, q), token: toPublicToken(tok) };
     },
 
-    async setQueueStatus(queueId, _operatorToken, status, version) {
+    async markMissed(queueId, _operatorToken, version) {
       void _operatorToken;
       const db = readDb();
       assertOnline(db);
       const q = db.queues[queueId];
-      if (!q) throw new ApiError(404, 'QUEUE_NOT_FOUND', 'Queue not found.');
+      if (!q) throw new ApiError(404, 'NOT_FOUND', 'Queue not found.');
+      if (q.version !== version) {
+        throw new ApiError(409, 'VERSION_CONFLICT', 'Queue updated on another screen.');
+      }
+
+      const toks = tokensForQueue(db, queueId);
+      const outcome = markMissedAndCallNext(q, toks);
+      db.queues[queueId] = { ...q, ...outcome.queue };
+      saveOutcomeTokens(db, outcome.tokens);
+      writeDb(db);
+      return {
+        queueEmpty: outcome.queueEmpty,
+        nowServing: outcome.queue.nowServing,
+        calledToken: outcome.calledToken ? toPublicToken(outcome.calledToken) : null,
+        alertedTokenIds: outcome.alertedTokens.map((t) => t.tokenId),
+        version: outcome.queue.version,
+      };
+    },
+
+    async recall(queueId, _operatorToken, number, version) {
+      void _operatorToken;
+      const db = readDb();
+      assertOnline(db);
+      const q = db.queues[queueId];
+      if (!q) throw new ApiError(404, 'NOT_FOUND', 'Queue not found.');
+      if (q.version !== version) {
+        throw new ApiError(409, 'VERSION_CONFLICT', 'Queue updated on another screen.');
+      }
+
+      const toks = tokensForQueue(db, queueId);
+      const res = logicRecallToken(q, toks, number);
+      if (!res.recalledToken) {
+        throw new ApiError(404, 'NOT_FOUND', 'Missed token number not found.');
+      }
+      db.queues[queueId] = { ...q, ...res.queue };
+      saveOutcomeTokens(db, res.tokens);
+      writeDb(db);
+      return {
+        recalledToken: toPublicToken(res.recalledToken),
+        version: res.queue.version,
+      };
+    },
+
+    async setStatus(queueId, _operatorToken, status, version) {
+      void _operatorToken;
+      const db = readDb();
+      assertOnline(db);
+      const q = db.queues[queueId];
+      if (!q) throw new ApiError(404, 'NOT_FOUND', 'Queue not found.');
       if (q.version !== version) {
         throw new ApiError(409, 'VERSION_CONFLICT', 'Queue updated on another screen.');
       }
       q.status = status;
-      if (status === 'closed') {
-        for (const tok of Object.values(db.tokens)) {
-          if (tok.queueId === queueId && (tok.status === 'waiting' || tok.status === 'get_ready')) {
-            tok.status = 'closed';
-            tok.updatedAt = nowIso();
-          }
-        }
-      }
       q.version += 1;
-      q.updatedAt = nowIso();
       writeDb(db);
-      return toOperatorQueue(db, q);
+      return toPublicQueue(db, q);
+    },
+
+    async coldCheck(queueId, _operatorToken) {
+      void _operatorToken;
+      const db = readDb();
+      assertOnline(db);
+      const q = db.queues[queueId];
+      if (!q) throw new ApiError(404, 'NOT_FOUND', 'Queue not found.');
+      const lowC = 6;
+      q.coldNight = true;
+      q.coldLowC = lowC;
+      writeDb(db);
+      return {
+        coldNight: true,
+        coldLowC: lowC,
+        banner: formatColdNightBanner(lowC),
+        notifiedOperator: Boolean(q.operatorPhone),
+      };
     },
   };
 }
@@ -685,71 +601,67 @@ export const mockScenario = {
     const q = db.queues[tok.queueId];
     if (!q) return;
 
-    const syncQueueAround = (servingNumber: number) => {
+    const now = new Date();
+    const syncAround = (servingNumber: number) => {
       q.nowServing = servingNumber;
-      q.lastServedAt = nowIso();
       for (const item of Object.values(db.tokens)) {
-        if (item.queueId !== q.id) continue;
-        if (item.id === tok.id) continue;
+        if (item.queueId !== q.queueId || item.tokenId === tok.tokenId) continue;
         if (item.number < servingNumber) {
           item.status = 'served';
-          item.alertSent = true;
+          item.servedAt = now.toISOString();
         } else if (item.number === servingNumber) {
-          item.status = 'your_turn';
-          item.alertSent = true;
+          item.status = 'called';
+          item.calledAt = now.toISOString();
         } else {
-          item.status = item.number - servingNumber <= CONFIG.ALERT_WINDOW ? 'get_ready' : 'waiting';
-          item.alertSent = item.status === 'get_ready';
+          item.status = 'waiting';
+          item.recalled = false;
         }
       }
     };
 
     if (state === 'paused') {
       q.status = 'paused';
-      syncQueueAround(Math.max(1, tok.number - 8));
+      syncAround(Math.max(1, tok.number - 8));
       tok.status = 'waiting';
-      tok.alertSent = false;
     } else if (state === 'closed') {
       q.status = 'closed';
-      syncQueueAround(Math.max(1, tok.number - 4));
-      tok.status = 'closed';
-    } else {
-      q.status = 'open';
-      if (state === 'your_turn') {
-        syncQueueAround(tok.number);
-        tok.status = 'your_turn';
-        tok.alertSent = true;
-      } else if (state === 'waiting') {
-        syncQueueAround(Math.max(1, tok.number - 15));
-        tok.status = 'waiting';
-        tok.alertSent = false;
-      } else if (state === 'get_ready') {
-        syncQueueAround(Math.max(1, tok.number - 6));
-        tok.status = 'get_ready';
-        tok.alertSent = true;
-      } else if (state === 'served') {
-        syncQueueAround(tok.number + 1);
-        tok.status = 'served';
-      } else if (state === 'missed') {
-        syncQueueAround(tok.number + 1);
-        tok.status = 'missed';
-      }
+      syncAround(Math.max(1, tok.number - 4));
+      tok.status = 'waiting';
+    } else if (state === 'waiting') {
+      q.status = 'serving';
+      syncAround(Math.max(1, tok.number - 15));
+      tok.status = 'waiting';
+      tok.alertedAt = null;
+    } else if (state === 'get_ready') {
+      q.status = 'serving';
+      syncAround(Math.max(1, tok.number - 6));
+      tok.status = 'waiting';
+      tok.alertedAt = now.toISOString();
+    } else if (state === 'your_turn') {
+      q.status = 'serving';
+      syncAround(tok.number);
+      tok.status = 'called';
+      tok.calledAt = now.toISOString();
+    } else if (state === 'served') {
+      q.status = 'serving';
+      syncAround(tok.number + 1);
+      tok.status = 'served';
+      tok.servedAt = now.toISOString();
+    } else if (state === 'missed') {
+      q.status = 'serving';
+      syncAround(tok.number + 1);
+      tok.status = 'missed';
     }
+
     q.version += 1;
-    q.updatedAt = nowIso();
-    tok.updatedAt = nowIso();
     writeDb(db);
   },
   toggleColdNight(queueId: string) {
     const db = readDb();
     const q = db.queues[queueId];
     if (!q) return;
-    const nextCold = !q.weather.isColdNight;
-    q.weather = {
-      temperatureC: nextCold ? 5 : 16,
-      isColdNight: nextCold,
-      updatedAt: nowIso(),
-    };
+    q.coldNight = !q.coldNight;
+    q.coldLowC = q.coldNight ? 6 : 16;
     writeDb(db);
   },
   toggleOffline() {
@@ -771,29 +683,20 @@ export const mockScenario = {
   },
   fastForward(queueId: string, steps = 5) {
     const db = readDb();
-    const q = db.queues[queueId];
+    let q = db.queues[queueId];
     if (!q) return;
+    let toks = tokensForQueue(db, queueId);
     for (let i = 0; i < steps; i += 1) {
-      const current = Object.values(db.tokens).find(
-        (t) => t.queueId === queueId && t.status === 'your_turn'
-      );
-      if (current) current.status = 'served';
-      const next = queueTokens(db, queueId).find(
-        (t) => t.status === 'waiting' || t.status === 'get_ready'
-      );
-      if (!next) break;
-      next.status = 'your_turn';
-      q.nowServing = next.number;
-      q.lastServedAt = nowIso();
-      q.recentCalls = [next.number, ...q.recentCalls.filter((n) => n !== next.number)].slice(0, 6);
-      recomputeWaitingAlerts(db, queueId);
+      const outcome = logicCallNext(q, toks);
+      if (outcome.queueEmpty) break;
+      q = { ...q, ...outcome.queue };
+      toks = outcome.tokens;
     }
-    q.version += 1;
-    q.updatedAt = nowIso();
+    db.queues[queueId] = q;
+    saveOutcomeTokens(db, toks);
     writeDb(db);
   },
   resetDemo() {
-    const seed = createSeedDb();
-    writeDb(seed);
+    writeDb(createSeedDb());
   },
 };

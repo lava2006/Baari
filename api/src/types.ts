@@ -1,173 +1,208 @@
 /**
- * Shared domain types for Baari.
+ * Shared domain types for Baari — aligned field-for-field with docs/PRD.md.
  * Imported by both `api` and `web` (via `@shared/types`).
  * MUST stay pure (zero Node.js imports) so Vite bundles cleanly for browsers.
  */
 
 export type Lang = 'en' | 'hi';
 
-export type QueueStatus = 'open' | 'paused' | 'closed';
+export type QueueStatus = 'open' | 'serving' | 'paused' | 'closed';
+
+/** Stored PRD token statuses. */
+export type TokenStatus = 'waiting' | 'called' | 'served' | 'missed';
 
 /**
- * Patient token lifecycle states.
- * UI adds `'paused'` derived display state when the parent queue is paused.
+ * UI display state derived from TokenStatus + QueueStatus + peopleAhead.
+ * Maps to the 7 token view states in docs/PRD.md.
  */
-export type TokenStatus = 'waiting' | 'get_ready' | 'your_turn' | 'served' | 'missed' | 'closed';
-
-export type DisplayTokenState = TokenStatus | 'paused';
+export type DisplayTokenState =
+  | 'waiting'
+  | 'get_ready'
+  | 'your_turn'
+  | 'served'
+  | 'missed'
+  | 'paused'
+  | 'closed';
 
 export interface WarmPlace {
-  id: string;
   name: string;
-  nameHi: string;
-  distance: string;
-  distanceHi: string;
-  openHours: string;
-  openHoursHi: string;
-  note: string;
-  noteHi: string;
-}
-
-export interface WeatherInfo {
-  temperatureC: number;
-  isColdNight: boolean;
-  updatedAt: string;
+  walkingMinutes: number;
+  note?: string;
 }
 
 export interface Queue {
-  id: string;
+  queueId: string;
   name: string;
-  placeName: string;
-  department?: string;
+  /** Next occurrence of the chosen start time in Asia/Kolkata as ISO 8601. */
+  serviceStart: string;
   status: QueueStatus;
-  /** Optimistic concurrency guard incremented on every state transition. */
-  version: number;
-  /** Atomic counter for the next issued token number. */
+  joinKey: string;
+  /** Private: NEVER included in public API responses. */
+  pinHash: string;
   nextNumber: number;
-  /** Currently called token number (0 before serving starts). */
   nowServing: number;
-  /** Rolling measured pace in seconds per token; null if not yet established. */
-  secondsPerToken: number | null;
-  /** ISO timestamp of the last serving update (for staleness honesty). */
-  lastServedAt: string | null;
-  /** ISO timestamp when queue was created. */
+  /** Incremented on every operator mutation for optimistic concurrency control. */
+  version: number;
+  /** Private: NEVER included in public API responses. */
+  operatorPhone?: string;
+  lat?: number;
+  lon?: number;
+  coldNight: boolean;
+  coldLowC: number | null;
+  places: WarmPlace[];
   createdAt: string;
-  /** Unix epoch seconds for DynamoDB TTL. */
   ttl: number;
 }
 
 export interface Token {
-  id: string;
+  tokenId: string;
   queueId: string;
   number: number;
   status: TokenStatus;
-  firstName?: string;
-  /** Private: NEVER included in public API responses. */
+  recalled: boolean;
+  name?: string;
+  /** Private: NEVER included in public API responses. Normalized as +91<10 digits>. */
   phone?: string;
-  /** Whether the one-time "Get ready" alert has already fired. */
-  alertSent: boolean;
-  /** Recalled tokens jump ahead of waiting tokens. */
-  recalled?: boolean;
-  /** Issued directly by operator (paper/walk-in slip). */
-  walkIn?: boolean;
-  /** ISO timestamp when token was created. */
-  createdAt: string;
-  /** ISO timestamp of last status change. */
-  updatedAt: string;
-  /** Unix epoch seconds for DynamoDB TTL. */
+  lang: Lang;
+  issuedBy: 'self' | 'operator';
+  joinedAt: string;
+  calledAt: string | null;
+  servedAt: string | null;
+  alertedAt: string | null;
   ttl: number;
 }
 
-/** Public-safe token payload returned to patient devices (no PII like phone). */
 export type PublicToken = Omit<Token, 'phone'>;
 
-/** Public-safe queue payload returned to patients and display boards. */
 export interface PublicQueue {
-  id: string;
+  queueId: string;
   name: string;
-  placeName: string;
-  department?: string;
   status: QueueStatus;
   nowServing: number;
   waitingCount: number;
-  nextNumber: number;
-  secondsPerToken: number | null;
-  lastServedAt: string | null;
-  updatedAt: string;
-}
-
-export interface TokenView {
-  token: PublicToken;
-  queue: PublicQueue;
-  peopleAhead: number;
-  /** Wait estimate in seconds, or null when hidden for honesty (paused/stale/pre-start). */
-  estimatedWaitSeconds: number | null;
-  estimateHiddenReason: 'paused' | 'stale' | 'not_started' | 'terminal' | null;
-  /** Progress from 0 (just joined) to 1 (your turn / served). */
-  progress: number;
-  weather: WeatherInfo;
-  warmPlaces: WarmPlace[];
-  updatedAt: string;
+  serviceStart: string;
+  coldNight: boolean;
+  coldLowC: number | null;
+  places: WarmPlace[];
 }
 
 export interface OperatorQueue extends PublicQueue {
   version: number;
   joinKey: string;
+  nextNumber: number;
   servedCount: number;
   missedNumbers: number[];
   waitingTokens: Array<{
     number: number;
-    firstName?: string;
-    recalled?: boolean;
-    walkIn?: boolean;
-    status: TokenStatus;
+    name?: string;
+    recalled: boolean;
+    issuedBy: 'self' | 'operator';
   }>;
-  recentCalls: number[];
-  weather: WeatherInfo;
-  warmPlaces: WarmPlace[];
+  operatorPhone?: string;
+  lat?: number;
+  lon?: number;
+  updatedAt: string;
+}
+
+export type EstimateUnavailableReason = 'paused' | 'stale' | null;
+
+export interface EstimateResult {
+  secondsPerToken: number;
+  estimatedAt: string | null;
+  beBackBy: string | null;
+  /** Formatted clock string like "about 7:40 am" (null when unavailable). */
+  estimatedLabel: string | null;
+  /** Formatted clock string like "7:25 am" (null when unavailable). */
+  beBackByLabel: string | null;
+  unavailableReason: EstimateUnavailableReason;
+}
+
+export interface TokenView {
+  tokenId: string;
+  number: number;
+  status: TokenStatus;
+  displayState: DisplayTokenState;
+  recalled: boolean;
+  name?: string;
+  nowServing: number;
+  peopleAhead: number;
+  estimatedAt: string | null;
+  beBackBy: string | null;
+  estimatedLabel: string | null;
+  beBackByLabel: string | null;
+  estimateUnavailableReason: EstimateUnavailableReason;
+  secondsPerToken: number;
+  alertedAt: string | null;
+  progress: number;
+  queue: PublicQueue;
+  updatedAt: string;
 }
 
 export interface CreateQueueInput {
-  placeName: string;
-  queueName: string;
+  name: string;
+  serviceStart: string;
   pin: string;
+  operatorPhone?: string;
+  lat?: number;
+  lon?: number;
+  places?: WarmPlace[];
 }
 
 export interface CreateQueueResponse {
-  queue: OperatorQueue;
+  queueId: string;
+  joinKey: string;
   operatorToken: string;
-  joinPath: string;
-  posterPath: string;
-  boardPath: string;
-  operatorPath: string;
+  queue: PublicQueue;
+}
+
+export interface LoginResponse {
+  operatorToken: string;
+  joinKey: string;
 }
 
 export interface JoinQueueInput {
-  firstName?: string;
+  joinKey: string;
+  name?: string;
   phone?: string;
+  lang?: Lang;
   existingTokenId?: string | null;
 }
 
 export interface JoinQueueResponse {
   tokenId: string;
-  token: PublicToken;
-  queue: PublicQueue;
+  number: number;
   alreadyJoined: boolean;
 }
 
-export interface LoginResponse {
-  operatorToken: string;
-  expiresAt: string;
+export interface IssueTokenInput {
+  name?: string;
+  phone?: string;
+  lang?: Lang;
+}
+
+export interface IssueTokenResponse {
+  tokenId: string;
+  number: number;
 }
 
 export interface CallNextResponse {
-  queue: OperatorQueue;
+  queueEmpty: boolean;
+  nowServing: number;
   calledToken: PublicToken | null;
+  alertedTokenIds: string[];
+  version: number;
 }
 
-export interface IssueWalkInResponse {
-  queue: OperatorQueue;
-  token: PublicToken;
+export interface RecallResponse {
+  recalledToken: PublicToken;
+  version: number;
+}
+
+export interface ColdCheckResponse {
+  coldNight: boolean;
+  coldLowC: number | null;
+  banner: string | null;
+  notifiedOperator: boolean;
 }
 
 export interface ApiErrorBody {

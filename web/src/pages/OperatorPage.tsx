@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CALL_NEXT_LOCK_MS, CONFIG } from '@shared/config';
-import type { OperatorQueue, PublicToken } from '@shared/types';
+import { normalizeIndianPhone } from '@shared/logic/index';
+import type { OperatorQueue } from '@shared/types';
 import { ApiError, getApiClient } from '../api/client';
 import {
   Banner,
@@ -48,7 +49,7 @@ export default function OperatorPage({
   onToggleTheme,
   onNavigate,
 }: OperatorPageProps) {
-  const { t } = useT();
+  const { lang, t } = useT();
   const [session, setSession] = useState<string | null>(() => getOperatorSession(queueId));
   const [pin, setPin] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
@@ -62,12 +63,15 @@ export default function OperatorPage({
   const [cooldownProgress, setCooldownProgress] = useState(0);
   const cooldownRef = useRef<number | null>(null);
 
-  // Dialog states
+  // Dialogs
   const [recallOpen, setRecallOpen] = useState(false);
   const [recallInput, setRecallInput] = useState('');
   const [recallErr, setRecallErr] = useState<string | undefined>(undefined);
+  const [issueOpen, setIssueOpen] = useState(false);
+  const [issuePhone, setIssuePhone] = useState('');
+  const [issueErr, setIssueErr] = useState<string | undefined>(undefined);
+  const [issuedNumber, setIssuedNumber] = useState<number | null>(null);
   const [closeOpen, setCloseOpen] = useState(false);
-  const [walkInToken, setWalkInToken] = useState<PublicToken | null>(null);
 
   const wakeActive = useWakeLock(Boolean(session));
 
@@ -140,13 +144,14 @@ export default function OperatorPage({
       setPinError(null);
       try {
         const api = await getApiClient();
-        const res = await api.loginOperator(queueId, value);
+        const res = await api.login(queueId, value);
         setOperatorSession(queueId, res.operatorToken);
+        setOperatorJoinKey(queueId, res.joinKey);
         setSession(res.operatorToken);
         setPin('');
       } catch (err) {
         setPin('');
-        if (err instanceof ApiError && err.status === 429) {
+        if (err instanceof ApiError && err.code === 'LOCKED_OUT') {
           setPinError(t('op.pinLocked'));
         } else {
           setPinError(t('op.pinWrong'));
@@ -178,13 +183,9 @@ export default function OperatorPage({
     startCooldown();
     try {
       const api = await getApiClient();
-      if (queue.nowServing === 0) {
-        const updated = await api.startServing(queueId, session, queue.version);
-        setQueue(updated);
-      } else {
-        const res = await api.callNext(queueId, session, queue.version);
-        setQueue(res.queue);
-      }
+      const res = await api.callNext(queueId, session, queue.version);
+      if (res.queueEmpty) setToastMsg(t('op.queueEmptyToast'));
+      await fetchQueue();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         await handleConflict();
@@ -198,8 +199,8 @@ export default function OperatorPage({
     if (!session || !queue || queue.nowServing === 0) return;
     try {
       const api = await getApiClient();
-      const updated = await api.markMissed(queueId, session, queue.nowServing, queue.version);
-      setQueue(updated);
+      await api.markMissed(queueId, session, queue.version);
+      await fetchQueue();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) await handleConflict();
     }
@@ -213,12 +214,12 @@ export default function OperatorPage({
     }
     try {
       const api = await getApiClient();
-      const updated = await api.recallToken(queueId, session, num, queue.version);
-      setQueue(updated);
+      await api.recall(queueId, session, num, queue.version);
       setRecallOpen(false);
       setRecallInput('');
       setRecallErr(undefined);
       setToastMsg(`#${num} → ${t('op.upNext')}`);
+      await fetchQueue();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         await handleConflict();
@@ -229,39 +230,51 @@ export default function OperatorPage({
     }
   };
 
-  const handleIssueWalkIn = async () => {
+  const handleIssueSubmit = async () => {
     if (!session) return;
+    if (issuePhone.trim().length > 0 && !normalizeIndianPhone(issuePhone)) {
+      setIssueErr(t('join.phoneError'));
+      return;
+    }
+    setIssueErr(undefined);
     try {
       const api = await getApiClient();
-      const res = await api.issueWalkIn(queueId, session);
-      setQueue(res.queue);
-      setWalkInToken(res.token);
+      const res = await api.issueToken(queueId, session, {
+        phone: issuePhone.trim() || undefined,
+        lang,
+      });
+      setIssueOpen(false);
+      setIssuePhone('');
+      setIssuedNumber(res.number);
+      await fetchQueue();
     } catch {
-      setError(t('join.errNetworkBody'));
+      setIssueErr(t('join.errNetworkBody'));
     }
   };
 
-  const handleStatusChange = async (status: 'open' | 'paused' | 'closed') => {
+  const handleStatusChange = async (status: 'serving' | 'paused' | 'closed') => {
     if (!session || !queue) return;
     try {
       const api = await getApiClient();
-      const updated = await api.setQueueStatus(queueId, session, status, queue.version);
-      setQueue(updated);
+      await api.setStatus(queueId, session, status, queue.version);
       setCloseOpen(false);
+      await fetchQueue();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) await handleConflict();
     }
   };
 
-  // PIN keypad screen (no session)
   if (!session) {
     const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
     return (
       <Screen theme={theme} onToggleTheme={onToggleTheme} title={t('op.pinTitle')}>
         <p className="text-base text-text-muted">{t('op.pinSubtitle')}</p>
         <Card className="space-y-5 py-6">
-          {/* 4-dot PIN display */}
-          <div className="flex justify-center gap-4" aria-label={`${pin.length} / 4`}>
+          <div
+            role="img"
+            className="flex justify-center gap-4"
+            aria-label={`${pin.length} of 4 digits entered`}
+          >
             {[0, 1, 2, 3].map((i) => (
               <span
                 key={i}
@@ -273,11 +286,8 @@ export default function OperatorPage({
             ))}
           </div>
 
-          {pinError ? (
-            <Banner tone="error">{pinError}</Banner>
-          ) : null}
+          {pinError ? <Banner tone="error">{pinError}</Banner> : null}
 
-          {/* Large numeric keypad */}
           <div className="mx-auto grid max-w-[280px] grid-cols-3 gap-2.5">
             {keys.map((d) => (
               <button
@@ -327,14 +337,20 @@ export default function OperatorPage({
       <Screen theme={theme} onToggleTheme={onToggleTheme}>
         <Skeleton className="h-36 w-full" />
         <Skeleton className="h-16 w-full" />
-        <Skeleton className="h-28 w-full" />
       </Screen>
     );
   }
 
   const isClosed = queue?.status === 'closed';
   const isPaused = queue?.status === 'paused';
-  const updatedTime = queue ? new Date(queue.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+  const isNotStarted = queue?.status === 'open';
+  const updatedTime = queue
+    ? new Date(queue.updatedAt).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      })
+    : '';
 
   return (
     <Screen theme={theme} onToggleTheme={onToggleTheme}>
@@ -346,18 +362,28 @@ export default function OperatorPage({
 
       {queue ? (
         <>
-          {/* Dark-first hero readout card */}
-          <Card className="space-y-4 bg-[#0F1629] text-[#F5F2EB] border-[#314066]">
+          <Card
+            className="space-y-4"
+            style={{ backgroundColor: '#0F1629', borderColor: '#314066', color: '#F5F2EB' }}
+          >
             <div className="flex items-start justify-between gap-2">
               <div>
-                <p className="text-sm font-semibold text-[#B6BFD6]">{queue.placeName}</p>
+                <p className="text-sm font-semibold text-[#B6BFD6]">{queue.name}</p>
                 <p className="text-xs text-[#B6BFD6]">
                   {t('common.updated')}: {updatedTime}
                   {wakeActive ? ` · ${t('common.keepAwakeOn')}` : ''}
                 </p>
               </div>
               <StatusPill
-                status={isClosed ? 'closed' : isPaused ? 'paused' : queue.nowServing > 0 ? 'your_turn' : 'waiting'}
+                status={
+                  isClosed
+                    ? 'closed'
+                    : isPaused
+                      ? 'paused'
+                      : queue.status === 'serving'
+                        ? 'your_turn'
+                        : 'waiting'
+                }
               />
             </div>
 
@@ -366,7 +392,10 @@ export default function OperatorPage({
                 <p className="text-xs font-semibold tracking-wider text-[#B6BFD6] uppercase">
                   {t('common.nowServing')}
                 </p>
-                <p className="baari-big-number text-[#F5F2EB]" style={{ fontSize: 'clamp(4rem, 24vw, 6.5rem)' }}>
+                <p
+                  className="baari-big-number text-[#F5F2EB]"
+                  style={{ fontSize: 'clamp(4rem, 24vw, 6.5rem)' }}
+                >
                   {queue.nowServing > 0 ? queue.nowServing : '—'}
                 </p>
               </div>
@@ -382,7 +411,6 @@ export default function OperatorPage({
               </div>
             </div>
 
-            {/* ONE dominant action button with visible 1s cooldown bar */}
             {!isClosed ? (
               <div className="relative overflow-hidden rounded-[var(--radius-md)]">
                 <Button
@@ -390,15 +418,16 @@ export default function OperatorPage({
                   fullWidth
                   disabled={cooldownActive || isPaused}
                   onClick={() => void handleCallNext()}
-                  className="min-h-[64px] bg-[#F59E0B] text-[#0B1020] hover:bg-[#FBBF24] text-lg font-extrabold"
+                  className="min-h-[64px] text-lg font-extrabold"
+                  style={{ backgroundColor: '#F59E0B', color: '#0B1020' }}
                 >
                   {cooldownActive ? (
-                    <span>{t('op.cooldown')}…</span>
+                    <span>{t('op.cooldown')}</span>
                   ) : (
                     <span className="flex flex-col items-center leading-tight">
-                      <span>{queue.nowServing === 0 ? t('op.startServing') : t('op.callNext')}</span>
-                      <span lang="hi" className="text-xs font-semibold opacity-80">
-                        {queue.nowServing === 0 ? 'सेवा शुरू करें' : 'अगला बुलाएं'}
+                      <span>{isNotStarted ? t('op.startServing') : t('op.callNext')}</span>
+                      <span lang="hi" className="text-xs font-semibold">
+                        {isNotStarted ? 'सेवा शुरू करें' : 'अगला बुलाएं'}
                       </span>
                     </span>
                   )}
@@ -414,7 +443,6 @@ export default function OperatorPage({
             ) : null}
           </Card>
 
-          {/* Secondary operator controls (English-first with Hindi sub-labels) */}
           <div className="grid grid-cols-2 gap-2.5">
             <Button
               variant="secondary"
@@ -439,13 +467,13 @@ export default function OperatorPage({
                 <RotateCcwIcon width={16} height={16} />
                 {t('op.recall')}
               </span>
-              <span lang="hi" className="text-[11px] font-medium text-text-muted">नंबर फिर बुलाएं</span>
+              <span lang="hi" className="text-[11px] font-medium text-text-muted">फिर बुलाएं</span>
             </Button>
 
             <Button
               variant="secondary"
               disabled={isClosed}
-              onClick={() => void handleIssueWalkIn()}
+              onClick={() => setIssueOpen(true)}
               className="flex-col gap-0.5 py-2.5"
             >
               <span className="flex items-center gap-1.5 text-sm font-bold">
@@ -458,7 +486,7 @@ export default function OperatorPage({
             <Button
               variant="secondary"
               disabled={isClosed}
-              onClick={() => void handleStatusChange(isPaused ? 'open' : 'paused')}
+              onClick={() => void handleStatusChange(isPaused ? 'serving' : 'paused')}
               className="flex-col gap-0.5 py-2.5"
             >
               <span className="flex items-center gap-1.5 text-sm font-bold">
@@ -466,12 +494,11 @@ export default function OperatorPage({
                 {isPaused ? t('op.resume') : t('op.pause')}
               </span>
               <span lang="hi" className="text-[11px] font-medium text-text-muted">
-                {isPaused ? 'फिर शुरू करें' : 'लाइन रोकें'}
+                {isPaused ? 'फिर शुरू करें' : 'रोकें'}
               </span>
             </Button>
           </div>
 
-          {/* Up next preview */}
           <Card className="space-y-2.5">
             <h2 className="text-sm font-bold tracking-wide text-text-muted uppercase">
               {t('op.upNext')}
@@ -491,14 +518,13 @@ export default function OperatorPage({
                     ].join(' ')}
                   >
                     #{wt.number}
-                    {wt.firstName ? ` ${wt.firstName}` : ''}
+                    {wt.name ? ` ${wt.name}` : ''}
                   </span>
                 ))}
               </div>
             )}
           </Card>
 
-          {/* Queue screens & close/lock */}
           <Card className="space-y-2.5">
             <h2 className="text-sm font-bold tracking-wide text-text-muted uppercase">
               {t('op.links')}
@@ -535,7 +561,7 @@ export default function OperatorPage({
         </>
       ) : null}
 
-      {/* Recall modal sheet */}
+      {/* Recall sheet */}
       {recallOpen && queue ? (
         <div
           role="dialog"
@@ -544,11 +570,18 @@ export default function OperatorPage({
           className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 sm:items-center"
         >
           <Card className="w-full max-w-sm space-y-4">
-            <BilingualLine en={t('op.recallTitle')} hi="टोकन नंबर फिर बुलाएं" as="h2" className="text-lg font-bold" />
+            <BilingualLine
+              en={t('op.recallTitle')}
+              hi="नंबर फिर बुलाएं"
+              as="h2"
+              className="text-lg font-bold"
+            />
             <p className="text-sm text-text-muted">{t('op.recallHint')}</p>
             {queue.missedNumbers.length > 0 ? (
               <div className="space-y-1.5">
-                <p className="text-xs font-semibold text-text-muted uppercase">{t('op.missedHeading')}</p>
+                <p className="text-xs font-semibold text-text-muted uppercase">
+                  {t('op.missedHeading')}
+                </p>
                 <div className="flex flex-wrap gap-2">
                   {queue.missedNumbers.map((n) => (
                     <button
@@ -589,25 +622,62 @@ export default function OperatorPage({
         </div>
       ) : null}
 
+      {/* Issue paper number sheet (with optional phone for SMS per F3) */}
+      {issueOpen ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('op.issueTitle')}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+        >
+          <Card className="w-full max-w-sm space-y-4">
+            <h2 className="text-lg font-bold text-text">{t('op.issueTitle')}</h2>
+            <Field
+              label={t('op.issuePhoneLabel')}
+              type="tel"
+              inputMode="numeric"
+              maxLength={10}
+              placeholder="10-digit number"
+              value={issuePhone}
+              error={issueErr}
+              onInput={(e) =>
+                setIssuePhone((e.target as HTMLInputElement).value.replace(/\D/g, '').slice(0, 10))
+              }
+              onChange={(e) =>
+                setIssuePhone((e.target as HTMLInputElement).value.replace(/\D/g, '').slice(0, 10))
+              }
+            />
+            <div className="flex gap-2">
+              <Button variant="secondary" fullWidth onClick={() => setIssueOpen(false)}>
+                {t('common.cancel')}
+              </Button>
+              <Button variant="primary" fullWidth onClick={() => void handleIssueSubmit()}>
+                {t('op.issueSubmit')}
+              </Button>
+            </div>
+          </Card>
+        </div>
+      ) : null}
+
       {/* Walk-in slip modal */}
-      {walkInToken && queue ? (
+      {issuedNumber !== null && queue ? (
         <div
           role="dialog"
           aria-modal="true"
           aria-label={t('op.walkInTitle')}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
         >
-          <Card className="baari-poster-sheet w-full max-w-sm space-y-4 text-center py-8">
-            <p className="text-sm font-semibold text-text-muted">{queue.placeName}</p>
+          <Card className="baari-poster-sheet w-full max-w-sm space-y-4 py-8 text-center">
+            <p className="text-sm font-semibold text-text-muted">{queue.name}</p>
             <p className="text-base font-bold text-text">{t('op.walkInTitle')}</p>
-            <p className="baari-big-number text-text">#{walkInToken.number}</p>
+            <p className="baari-big-number text-text">#{issuedNumber}</p>
             <p className="text-sm text-text-muted">{t('op.walkInHint')}</p>
             <div className="no-print flex gap-2 pt-2">
               <Button variant="secondary" fullWidth onClick={() => window.print()}>
                 <PrinterIcon width={18} height={18} />
                 {t('op.printSlip')}
               </Button>
-              <Button variant="primary" fullWidth onClick={() => setWalkInToken(null)}>
+              <Button variant="primary" fullWidth onClick={() => setIssuedNumber(null)}>
                 {t('common.close')}
               </Button>
             </div>

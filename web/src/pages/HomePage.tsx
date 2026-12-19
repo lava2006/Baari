@@ -13,11 +13,11 @@ export default function HomePage({ theme, onToggleTheme, onNavigate }: HomePageP
   const { t } = useT();
 
   const demoLinks = [
-    { path: '/q/demo/join?k=warm2026', label: t('home.demoJoin'), icon: <QrIcon width={18} height={18} /> },
-    { path: '/t/tok-demo-47', label: t('home.demoToken'), icon: <ChevronRightIcon width={18} height={18} /> },
-    { path: '/q/demo/operator', label: t('home.demoOperator'), icon: <ChevronRightIcon width={18} height={18} /> },
-    { path: '/q/demo/board', label: t('home.demoBoard'), icon: <MonitorIcon width={18} height={18} /> },
-    { path: '/q/demo/poster', label: t('home.demoPoster'), icon: <PrinterIcon width={18} height={18} /> },
+    { path: '/q/DEMO26/join?k=warm2026', label: t('home.demoJoin'), icon: <QrIcon width={18} height={18} /> },
+    { path: '/t/demoTok047', label: t('home.demoToken'), icon: <ChevronRightIcon width={18} height={18} /> },
+    { path: '/q/DEMO26/operator', label: t('home.demoOperator'), icon: <ChevronRightIcon width={18} height={18} /> },
+    { path: '/q/DEMO26/board', label: t('home.demoBoard'), icon: <MonitorIcon width={18} height={18} /> },
+    { path: '/q/DEMO26/poster', label: t('home.demoPoster'), icon: <PrinterIcon width={18} height={18} /> },
   ];
 
   return (

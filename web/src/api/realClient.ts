@@ -28,7 +28,7 @@ async function request<T>(path: string, init: RequestInit = {}, authToken?: stri
     try {
       body = (await res.json()) as ApiErrorBody;
     } catch {
-      /* fallback body */
+      /* fallback */
     }
     throw new ApiError(res.status, body.error, body.message);
   }
@@ -40,70 +40,66 @@ export function createRealClient(): BaariApiClient {
   return {
     mode: 'real',
     createQueue(input) {
-      return request('/api/queues', { method: 'POST', body: JSON.stringify(input) });
+      return request('/queues', { method: 'POST', body: JSON.stringify(input) });
     },
-    getPublicQueue(queueId) {
-      return request(`/api/queues/${encodeURIComponent(queueId)}`);
-    },
-    joinQueue(queueId, joinKey, input) {
-      return request(`/api/queues/${encodeURIComponent(queueId)}/tokens?k=${encodeURIComponent(joinKey)}`, {
-        method: 'POST',
-        body: JSON.stringify(input),
-      });
-    },
-    getTokenView(tokenId) {
-      return request(`/api/tokens/${encodeURIComponent(tokenId)}`);
-    },
-    loginOperator(queueId, pin) {
-      return request(`/api/queues/${encodeURIComponent(queueId)}/login`, {
+    login(queueId, pin) {
+      return request(`/queues/${encodeURIComponent(queueId)}/login`, {
         method: 'POST',
         body: JSON.stringify({ pin }),
       });
     },
-    getOperatorQueue(queueId, operatorToken) {
-      return request(`/api/queues/${encodeURIComponent(queueId)}/operator`, {}, operatorToken);
+    getQueue(queueId) {
+      return request(`/queues/${encodeURIComponent(queueId)}`);
     },
-    startServing(queueId, operatorToken, version) {
+    getOperatorQueue(queueId, operatorToken) {
+      return request(`/queues/${encodeURIComponent(queueId)}`, {}, operatorToken);
+    },
+    joinQueue(queueId, input) {
+      return request(`/queues/${encodeURIComponent(queueId)}/tokens`, {
+        method: 'POST',
+        body: JSON.stringify(input),
+      });
+    },
+    issueToken(queueId, operatorToken, input) {
       return request(
-        `/api/queues/${encodeURIComponent(queueId)}/start`,
-        { method: 'POST', body: JSON.stringify({ version }) },
+        `/queues/${encodeURIComponent(queueId)}/tokens/issue`,
+        { method: 'POST', body: JSON.stringify(input) },
         operatorToken
       );
+    },
+    getToken(tokenId) {
+      return request(`/tokens/${encodeURIComponent(tokenId)}`);
     },
     callNext(queueId, operatorToken, version) {
       return request(
-        `/api/queues/${encodeURIComponent(queueId)}/next`,
+        `/queues/${encodeURIComponent(queueId)}/next`,
         { method: 'POST', body: JSON.stringify({ version }) },
         operatorToken
       );
     },
-    markMissed(queueId, operatorToken, tokenNumber, version) {
+    markMissed(queueId, operatorToken, version) {
       return request(
-        `/api/queues/${encodeURIComponent(queueId)}/tokens/${tokenNumber}/miss`,
+        `/queues/${encodeURIComponent(queueId)}/missed`,
         { method: 'POST', body: JSON.stringify({ version }) },
         operatorToken
       );
     },
-    recallToken(queueId, operatorToken, tokenNumber, version) {
+    recall(queueId, operatorToken, number, version) {
       return request(
-        `/api/queues/${encodeURIComponent(queueId)}/tokens/${tokenNumber}/recall`,
-        { method: 'POST', body: JSON.stringify({ version }) },
+        `/queues/${encodeURIComponent(queueId)}/recall`,
+        { method: 'POST', body: JSON.stringify({ number, version }) },
         operatorToken
       );
     },
-    issueWalkIn(queueId, operatorToken, firstName) {
+    setStatus(queueId, operatorToken, status, version) {
       return request(
-        `/api/queues/${encodeURIComponent(queueId)}/walk-in`,
-        { method: 'POST', body: JSON.stringify({ firstName }) },
+        `/queues/${encodeURIComponent(queueId)}/status`,
+        { method: 'POST', body: JSON.stringify({ status, version }) },
         operatorToken
       );
     },
-    setQueueStatus(queueId, operatorToken, status, version) {
-      return request(
-        `/api/queues/${encodeURIComponent(queueId)}/status`,
-        { method: 'PATCH', body: JSON.stringify({ status, version }) },
-        operatorToken
-      );
+    coldCheck(queueId, operatorToken) {
+      return request(`/queues/${encodeURIComponent(queueId)}/cold-check`, { method: 'POST' }, operatorToken);
     },
   };
 }
