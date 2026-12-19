@@ -1,7 +1,9 @@
 import type { TokenView } from '@shared/types';
 
 const TOKEN_MAP_KEY = 'baari:device-tokens';
+const TOKEN_QUEUE_MAP_KEY = 'baari:token-queue-map';
 const OP_SESSION_PREFIX = 'baari:op-session:';
+const OP_JOINKEY_PREFIX = 'baari:op-joinkey:';
 const TOKEN_CACHE_PREFIX = 'baari:token-cache:';
 
 export function getDeviceTokenId(queueId: string): string | null {
@@ -23,6 +25,28 @@ export function setDeviceTokenId(queueId: string, tokenId: string): void {
     window.localStorage.setItem(TOKEN_MAP_KEY, JSON.stringify(map));
   } catch {
     /* ignore */
+  }
+}
+
+export function setTokenQueueOrigin(tokenId: string, queueId: string, joinPath: string): void {
+  try {
+    const raw = window.localStorage.getItem(TOKEN_QUEUE_MAP_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, { queueId: string; joinPath: string }>) : {};
+    map[tokenId] = { queueId, joinPath };
+    window.localStorage.setItem(TOKEN_QUEUE_MAP_KEY, JSON.stringify(map));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function getTokenQueueOrigin(tokenId: string): { queueId: string; joinPath: string } | null {
+  try {
+    const raw = window.localStorage.getItem(TOKEN_QUEUE_MAP_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, { queueId: string; joinPath: string }>;
+    return map[tokenId] ?? null;
+  } catch {
+    return null;
   }
 }
 
@@ -49,8 +73,6 @@ export function clearOperatorSession(queueId: string): void {
     /* ignore */
   }
 }
-
-const OP_JOINKEY_PREFIX = 'baari:op-joinkey:';
 
 export function setOperatorJoinKey(queueId: string, joinKey: string): void {
   try {

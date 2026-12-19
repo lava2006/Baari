@@ -11,6 +11,9 @@ export type QueueStatus = 'open' | 'serving' | 'paused' | 'closed';
 /** Stored PRD token statuses. */
 export type TokenStatus = 'waiting' | 'called' | 'served' | 'missed';
 
+/** Alert delivery status visible ONLY to the authenticated operator. */
+export type AlertDeliveryStatus = 'sent' | 'failed' | 'no_phone' | 'pending';
+
 /**
  * UI display state derived from TokenStatus + QueueStatus + peopleAhead.
  * Maps to the 7 token view states in docs/PRD.md.
@@ -69,10 +72,12 @@ export interface Token {
   calledAt: string | null;
   servedAt: string | null;
   alertedAt: string | null;
+  /** Operator-only SMS delivery outcome (never exposed on public token view). */
+  alertDelivery?: AlertDeliveryStatus;
   ttl: number;
 }
 
-export type PublicToken = Omit<Token, 'phone'>;
+export type PublicToken = Omit<Token, 'phone' | 'alertDelivery'>;
 
 export interface PublicQueue {
   queueId: string;
@@ -84,6 +89,28 @@ export interface PublicQueue {
   coldNight: boolean;
   coldLowC: number | null;
   places: WarmPlace[];
+}
+
+export interface OperatorTokenRow {
+  tokenId: string;
+  number: number;
+  name?: string;
+  phone?: string;
+  status: TokenStatus;
+  recalled: boolean;
+  issuedBy: 'self' | 'operator';
+  lang: Lang;
+  joinedAt: string;
+  calledAt: string | null;
+  servedAt: string | null;
+  alertedAt: string | null;
+  alertDelivery: AlertDeliveryStatus;
+}
+
+export interface OperatorTokensResponse {
+  queueId: string;
+  placeName: string;
+  tokens: OperatorTokenRow[];
 }
 
 export interface OperatorQueue extends PublicQueue {
@@ -124,6 +151,8 @@ export interface TokenView {
   displayState: DisplayTokenState;
   recalled: boolean;
   name?: string;
+  /** Safe boolean indicating whether a phone number was saved for SMS (never exposes phone). */
+  hasPhone: boolean;
   nowServing: number;
   peopleAhead: number;
   estimatedAt: string | null;

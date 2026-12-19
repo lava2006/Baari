@@ -16,23 +16,72 @@ function getAudioCtx(): AudioContext | null {
   return audioCtx;
 }
 
-/** Call inside a user gesture (tap/click) so later turn alerts can play softly. */
+/**
+ * Unlocks Web Audio on first user gesture and optionally requests browser
+ * Notification permission so in-app alerts can chime & notify reliably.
+ */
+export async function allowDeviceAlerts(): Promise<{ sound: boolean; notifications: boolean }> {
+  let sound = false;
+  let notifications = false;
+
+  const ctx = getAudioCtx();
+  if (ctx) {
+    try {
+      if (ctx.state === 'suspended') await ctx.resume();
+      sound = ctx.state === 'running';
+    } catch {
+      sound = false;
+    }
+  }
+
+  if (typeof window !== 'undefined' && 'Notification' in window) {
+    try {
+      if (Notification.permission === 'granted') {
+        notifications = true;
+      } else if (Notification.permission === 'default') {
+        const perm = await Notification.requestPermission();
+        notifications = perm === 'granted';
+      }
+    } catch {
+      notifications = false;
+    }
+  }
+
+  return { sound, notifications };
+}
+
+/** Synchronous gesture unlock for button taps before async navigation. */
 export function unlockAlertAudio(): void {
   const ctx = getAudioCtx();
-  if (!ctx) return;
-  if (ctx.state === 'suspended') {
+  if (ctx && ctx.state === 'suspended') {
     void ctx.resume().catch(() => undefined);
   }
 }
 
-/** Gentle two-note chime + short vibration; degrades gracefully if blocked. */
-export function triggerTurnAlert(urgent = false): void {
+/** Gentle two-note chime + short vibration + optional browser notification. */
+export function triggerTurnAlert(urgent = false, notificationText?: { title: string; body: string }): void {
   try {
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
       navigator.vibrate(urgent ? [160, 80, 200] : [120, 60, 120]);
     }
   } catch {
-    /* ignore unsupported vibration */
+    /* ignore */
+  }
+
+  if (
+    notificationText &&
+    typeof window !== 'undefined' &&
+    'Notification' in window &&
+    Notification.permission === 'granted'
+  ) {
+    try {
+      new Notification(notificationText.title, {
+        body: notificationText.body,
+        icon: '/icon-192.svg',
+      });
+    } catch {
+      /* ignore */
+    }
   }
 
   const ctx = getAudioCtx();
@@ -55,6 +104,6 @@ export function triggerTurnAlert(urgent = false): void {
       osc.stop(now + idx * 0.16 + 0.3);
     });
   } catch {
-    /* ignore audio errors */
+    /* ignore */
   }
 }

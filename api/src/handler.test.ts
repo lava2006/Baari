@@ -365,4 +365,50 @@ describe('Baari API integration tests (in-memory store)', () => {
     const locked = await call('POST', `/queues/${qid}/login`, { pin: '5678' }, undefined, {}, '10.0.0.99');
     expect(locked.status).toBe(429);
   });
+
+  it('exposes GET /queues/{id}/tokens only to authenticated operator and tracks alertDelivery without leaking PII on public endpoints', async () => {
+    const { call } = makeTestApp({ failSms: false });
+    const created = await call<{ queueId: string; joinKey: string; operatorToken: string }>('POST', '/queues', {
+      name: 'Privacy Hospital',
+      serviceStart: '07:00',
+      pin: '2468',
+    });
+    const { queueId, joinKey, operatorToken } = created.data;
+
+    const jPhone = await call<{ tokenId: string; number: number }>('POST', `/queues/${queueId}/tokens`, {
+      joinKey,
+      name: 'Asha',
+      phone: '9876543210',
+      lang: 'hi',
+    });
+    const jNoPhone = await call<{ tokenId: string; number: number }>('POST', `/queues/${queueId}/tokens`, {
+      joinKey,
+      name: 'Ravi',
+      lang: 'en',
+    });
+
+    // Unauthenticated request to operator token list -> 401
+    expect((await call('GET', `/queues/${queueId}/tokens`)).status).toBe(401);
+
+    // Public token views report safe `hasPhone` boolean and NEVER leak phone / pinHash / joinKey
+    const vPhone = await call<Record<string, unknown>>('GET', `/tokens/${jPhone.data.tokenId}`);
+    expect(vPhone.data.hasPhone).toBe(true);
+    expect(vPhone.data).not.toHaveProperty('phone');
+    expect(vPhone.data).not.toHaveProperty('pinHash');
+    expect(vPhone.data).not.toHaveProperty('joinKey');
+
+    const vNoPhone = await call<Record<string, unknown>>('GET', `/tokens/${jNoPhone.data.tokenId}`);
+    expect(vNoPhone.data.hasPhone).toBe(false);
+
+    // Start serving -> token #2 (no phone) gets alertDelivery = 'no_phone'
+    await call('POST', `/queues/${queueId}/next`, { version: 3 }, operatorToken);
+    const opList = await call<{
+      placeName: string;
+      tokens: Array<{ number: number; phone?: string; alertDelivery: string }>;
+    }>('GET', `/queues/${queueId}/tokens`, undefined, operatorToken);
+    expect(opList.status).toBe(200);
+    expect(opList.data.placeName).toBe('Privacy Hospital');
+    expect(opList.data.tokens.find((t) => t.number === 1)?.phone).toBe('+919876543210');
+    expect(opList.data.tokens.find((t) => t.number === 2)?.alertDelivery).toBe('no_phone');
+  });
 });

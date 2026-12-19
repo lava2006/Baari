@@ -4,7 +4,7 @@ import { ApiError, type BaariApiClient } from './client';
 const BASE_URL = (
   (import.meta.env.VITE_API_URL as string | undefined) ||
   (import.meta.env.VITE_API_BASE_URL as string | undefined) ||
-  ''
+  'http://127.0.0.1:3001'
 ).replace(/\/$/, '');
 
 async function request<T>(path: string, init: RequestInit = {}, authToken?: string): Promise<T> {
@@ -54,6 +54,9 @@ export function createRealClient(): BaariApiClient {
     getOperatorQueue(queueId, operatorToken) {
       return request(`/queues/${encodeURIComponent(queueId)}`, {}, operatorToken);
     },
+    getOperatorTokens(queueId, operatorToken) {
+      return request(`/queues/${encodeURIComponent(queueId)}/tokens`, {}, operatorToken);
+    },
     joinQueue(queueId, input) {
       return request(`/queues/${encodeURIComponent(queueId)}/tokens`, {
         method: 'POST',
@@ -99,7 +102,11 @@ export function createRealClient(): BaariApiClient {
       );
     },
     coldCheck(queueId, operatorToken) {
-      return request(`/queues/${encodeURIComponent(queueId)}/cold-check`, { method: 'POST' }, operatorToken);
+      return request(
+        `/queues/${encodeURIComponent(queueId)}/cold-check`,
+        { method: 'POST' },
+        operatorToken
+      );
     },
   };
 }

@@ -19,8 +19,10 @@ import {
   ttlFromNow,
 } from '@shared/logic/index';
 import type {
+  AlertDeliveryStatus,
   DisplayTokenState,
   OperatorQueue,
+  OperatorTokenRow,
   PublicQueue,
   PublicToken,
   Queue,
@@ -34,7 +36,6 @@ const STORE_KEY = 'baari:mock-db-v2';
 const LOCKOUT_MAX_ATTEMPTS = 5;
 
 interface MockQueueEntry extends Queue {
-  /** Dev-only plaintext PIN for mock login check (never returned in API responses). */
   mockPin: string;
   failedPinAttempts: number;
   lockedUntil: number | null;
@@ -77,19 +78,23 @@ function createSeedDb(): MockDb {
     const tokenId = n === 47 ? 'demoTok047' : `demoTok${String(n).padStart(3, '0')}`;
     const isServed = n < 32;
     const isCalled = n === 32;
+    const hasPhone = n === 32 || n === 33 || n === 34 || n === 47;
     tokens[tokenId] = {
       tokenId,
       queueId: 'DEMO26',
       number: n,
       status: isServed ? 'served' : isCalled ? 'called' : 'waiting',
       recalled: false,
-      name: n === 47 ? 'Meera' : n === 32 ? 'Ramesh' : undefined,
-      lang: 'en',
+      name: n === 47 ? 'Meera' : n === 32 ? 'Ramesh' : n === 33 ? 'Sita' : undefined,
+      phone: hasPhone ? `+9198765000${String(n).padStart(2, '0')}` : undefined,
+      lang: n % 2 === 0 ? 'hi' : 'en',
       issuedBy: 'self',
       joinedAt: new Date(now.getTime() - (60 - n) * 60_000).toISOString(),
-      calledAt: isServed || isCalled ? new Date(now.getTime() - (33 - n) * 120_000).toISOString() : null,
+      calledAt:
+        isServed || isCalled ? new Date(now.getTime() - (33 - n) * 120_000).toISOString() : null,
       servedAt: isServed ? new Date(now.getTime() - (32 - n) * 120_000).toISOString() : null,
       alertedAt: n <= 42 ? ts : null,
+      alertDelivery: !hasPhone ? 'no_phone' : n <= 42 ? 'sent' : 'pending',
       ttl,
     };
   }
@@ -144,7 +149,7 @@ function writeDb(db: MockDb): void {
     window.localStorage.setItem(STORE_KEY, JSON.stringify(db));
     window.dispatchEvent(new CustomEvent('baari:mock-updated'));
   } catch {
-    /* ignore storage errors */
+    /* ignore */
   }
 }
 
@@ -155,13 +160,20 @@ function assertOnline(db: MockDb): void {
 }
 
 function toPublicToken(t: Token): PublicToken {
-  const { phone: _phone, ...rest } = t;
+  const { phone: _phone, alertDelivery: _delivery, ...rest } = t;
   void _phone;
+  void _delivery;
   return rest;
 }
 
 function tokensForQueue(db: MockDb, queueId: string): Token[] {
   return Object.values(db.tokens).filter((t) => t.queueId === queueId);
+}
+
+function resolveDelivery(t: Token): AlertDeliveryStatus {
+  if (t.alertDelivery && t.alertDelivery !== 'pending') return t.alertDelivery;
+  if (!t.phone) return 'no_phone';
+  return t.alertedAt ? 'sent' : 'pending';
 }
 
 function toPublicQueue(db: MockDb, q: MockQueueEntry): PublicQueue {
@@ -221,9 +233,7 @@ export function createMockClient(): BaariApiClient {
       const db = readDb();
       assertOnline(db);
       const name = input.name.trim();
-      if (name.length < 2) {
-        throw new ApiError(400, 'BAD_INPUT', 'Place name is required.');
-      }
+      if (name.length < 2) throw new ApiError(400, 'BAD_INPUT', 'Place name is required.');
       if (!/^\d{4}$/.test(input.pin.trim())) {
         throw new ApiError(400, 'BAD_INPUT', 'PIN must be 4 digits.');
       }
@@ -315,6 +325,32 @@ export function createMockClient(): BaariApiClient {
       return toOperatorQueue(db, q);
     },
 
+    async getOperatorTokens(queueId, _operatorToken) {
+      void _operatorToken;
+      const db = readDb();
+      assertOnline(db);
+      const q = db.queues[queueId];
+      if (!q) throw new ApiError(404, 'NOT_FOUND', 'Queue not found.');
+      const tokens: OperatorTokenRow[] = tokensForQueue(db, queueId)
+        .sort((a, b) => a.number - b.number)
+        .map((t) => ({
+          tokenId: t.tokenId,
+          number: t.number,
+          name: t.name,
+          phone: t.phone,
+          status: t.status,
+          recalled: t.recalled,
+          issuedBy: t.issuedBy,
+          lang: t.lang,
+          joinedAt: t.joinedAt,
+          calledAt: t.calledAt,
+          servedAt: t.servedAt,
+          alertedAt: t.alertedAt,
+          alertDelivery: resolveDelivery(t),
+        }));
+      return { queueId: q.queueId, placeName: q.name, tokens };
+    },
+
     async joinQueue(queueId, input) {
       const db = readDb();
       assertOnline(db);
@@ -339,14 +375,10 @@ export function createMockClient(): BaariApiClient {
         const dup = Object.values(db.tokens).find(
           (t) => t.queueId === queueId && t.phone === normalizedPhone
         );
-        if (dup) {
-          return { tokenId: dup.tokenId, number: dup.number, alreadyJoined: true };
-        }
+        if (dup) return { tokenId: dup.tokenId, number: dup.number, alreadyJoined: true };
       }
 
-      if (q.status === 'closed') {
-        throw new ApiError(409, 'QUEUE_CLOSED', 'This queue is closed.');
-      }
+      if (q.status === 'closed') throw new ApiError(409, 'QUEUE_CLOSED', 'This queue is closed.');
 
       const now = new Date();
       const number = q.nextNumber;
@@ -367,6 +399,7 @@ export function createMockClient(): BaariApiClient {
         calledAt: null,
         servedAt: null,
         alertedAt: null,
+        alertDelivery: normalizedPhone ? 'pending' : 'no_phone',
         ttl: ttlFromNow(now),
       };
       writeDb(db);
@@ -407,6 +440,7 @@ export function createMockClient(): BaariApiClient {
         calledAt: null,
         servedAt: null,
         alertedAt: null,
+        alertDelivery: normalizedPhone ? 'pending' : 'no_phone',
         ttl: ttlFromNow(now),
       };
       writeDb(db);
@@ -425,8 +459,6 @@ export function createMockClient(): BaariApiClient {
       const ahead = peopleAhead(toks, tok.tokenId);
       const displayState = deriveTokenViewState(q.status, tok, ahead);
       const waitingCount = countWaiting(toks);
-
-      // Simulate stale serving clock when Scenario Panel toggles Stale mode
       const effectiveNow = db.flags.staleServing
         ? new Date(Date.now() + 20 * 60_000)
         : new Date();
@@ -445,6 +477,7 @@ export function createMockClient(): BaariApiClient {
         displayState,
         recalled: tok.recalled,
         name: tok.name,
+        hasPhone: Boolean(tok.phone),
         nowServing: q.nowServing,
         peopleAhead: ahead,
         estimatedAt: est.estimatedAt,
@@ -466,7 +499,6 @@ export function createMockClient(): BaariApiClient {
       assertOnline(db);
       const q = db.queues[queueId];
       if (!q) throw new ApiError(404, 'NOT_FOUND', 'Queue not found.');
-
       if (db.flags.conflictOnce) {
         db.flags.conflictOnce = false;
         writeDb(db);
@@ -478,10 +510,8 @@ export function createMockClient(): BaariApiClient {
 
       const toks = tokensForQueue(db, queueId);
       const outcome = q.status === 'open' ? startServing(q, toks) : logicCallNext(q, toks);
-      db.queues[queueId] = { ...q, ...outcome.queue };
-      saveOutcomeTokens(db, outcome.tokens);
-
       for (const alerted of outcome.alertedTokens) {
+        alerted.alertDelivery = alerted.phone ? 'sent' : 'no_phone';
         if (alerted.phone) {
           console.info(
             '[mock-sms]',
@@ -495,7 +525,8 @@ export function createMockClient(): BaariApiClient {
           );
         }
       }
-
+      db.queues[queueId] = { ...q, ...outcome.queue };
+      saveOutcomeTokens(db, outcome.tokens);
       writeDb(db);
       return {
         queueEmpty: outcome.queueEmpty,
@@ -515,7 +546,6 @@ export function createMockClient(): BaariApiClient {
       if (q.version !== version) {
         throw new ApiError(409, 'VERSION_CONFLICT', 'Queue updated on another screen.');
       }
-
       const toks = tokensForQueue(db, queueId);
       const outcome = markMissedAndCallNext(q, toks);
       db.queues[queueId] = { ...q, ...outcome.queue };
@@ -539,19 +569,13 @@ export function createMockClient(): BaariApiClient {
       if (q.version !== version) {
         throw new ApiError(409, 'VERSION_CONFLICT', 'Queue updated on another screen.');
       }
-
       const toks = tokensForQueue(db, queueId);
       const res = logicRecallToken(q, toks, number);
-      if (!res.recalledToken) {
-        throw new ApiError(404, 'NOT_FOUND', 'Missed token number not found.');
-      }
+      if (!res.recalledToken) throw new ApiError(404, 'NOT_FOUND', 'Missed token number not found.');
       db.queues[queueId] = { ...q, ...res.queue };
       saveOutcomeTokens(db, res.tokens);
       writeDb(db);
-      return {
-        recalledToken: toPublicToken(res.recalledToken),
-        version: res.queue.version,
-      };
+      return { recalledToken: toPublicToken(res.recalledToken), version: res.queue.version };
     },
 
     async setStatus(queueId, _operatorToken, status, version) {
@@ -589,7 +613,6 @@ export function createMockClient(): BaariApiClient {
   };
 }
 
-/** Dev-only scenario engine controls used by `?demo=1` ScenarioPanel. */
 export const mockScenario = {
   getFlags() {
     return readDb().flags;
@@ -600,7 +623,6 @@ export const mockScenario = {
     if (!tok) return;
     const q = db.queues[tok.queueId];
     if (!q) return;
-
     const now = new Date();
     const syncAround = (servingNumber: number) => {
       q.nowServing = servingNumber;
@@ -618,7 +640,6 @@ export const mockScenario = {
         }
       }
     };
-
     if (state === 'paused') {
       q.status = 'paused';
       syncAround(Math.max(1, tok.number - 8));
@@ -652,7 +673,6 @@ export const mockScenario = {
       syncAround(tok.number + 1);
       tok.status = 'missed';
     }
-
     q.version += 1;
     writeDb(db);
   },

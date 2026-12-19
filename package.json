@@ -10,6 +10,7 @@
   ],
   "scripts": {
     "dev": "npm run dev --workspace=web",
+    "dev:lan": "node scripts/dev-lan.mjs",
     "dev:api": "npm run dev --workspace=api",
     "api:dev": "npm run dev --workspace=api",
     "build": "npm run build --workspace=api && npm run build --workspace=web",
@@ -28,12 +29,15 @@
     "@axe-core/playwright": "^4.14.1",
     "@eslint/js": "^9.22.0",
     "@playwright/test": "^1.66.1",
+    "@types/pngjs": "^6.0.5",
     "@vitest/coverage-v8": "^3.2.7",
     "eslint": "^9.22.0",
     "eslint-plugin-react-hooks": "^5.2.0",
     "eslint-plugin-react-refresh": "^0.4.19",
     "globals": "^16.0.0",
+    "jsqr": "^1.4.0",
     "lighthouse": "^13.9.1",
+    "pngjs": "^7.0.0",
     "typescript": "^5.8.2",
     "typescript-eslint": "^8.26.1"
   },

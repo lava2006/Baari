@@ -33,6 +33,7 @@ async function waitForUrl(url, timeoutMs = 20_000) {
 const ROUTES = [
   { name: 'home', path: '/' },
   { name: 'new', path: '/new' },
+  { name: 'hub', path: '/q/DEMO26' },
   { name: 'join', path: '/q/DEMO26/join?k=warm2026' },
   { name: 'token', path: '/t/demoTok047' },
   { name: 'operator-pin', path: '/q/DEMO26/operator' },
@@ -80,6 +81,7 @@ async function run() {
             ([l, th, shouldLogin]) => {
               localStorage.setItem('baari:lang', l);
               localStorage.setItem('baari:theme', th);
+              localStorage.setItem('baari:op-joinkey:DEMO26', 'warm2026');
               if (shouldLogin) {
                 localStorage.setItem('baari:op-session:DEMO26', 'mock-op-DEMO26-axe');
               } else {
@@ -127,11 +129,11 @@ async function run() {
     }
 
     if (violations.length > 0) {
-      console.error(`\nFAIL: ${violations.length} route/lang/theme combinations had axe violations:`);
+      console.error(`\nFAIL: ${violations.length} combinations had axe violations:`);
       console.error(JSON.stringify(violations, null, 2));
       process.exitCode = 1;
     } else {
-      console.log('ZERO axe violations across all 7 routes (incl. operator PIN + live) x en/hi x light/dark!');
+      console.log(`ZERO axe violations across all ${ROUTES.length} screens x en/hi x light/dark!`);
     }
   } finally {
     if (browser) await browser.close();

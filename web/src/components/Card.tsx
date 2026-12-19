@@ -15,7 +15,7 @@ export function Card({ padded = true, className = '', children, ...rest }: CardP
       ]
         .filter(Boolean)
         .join(' ')}
-      style={{ boxShadow: 'var(--shadow-card)' }}
+      style={{ boxShadow: 'var(--shadow-card)', ...rest.style }}
       {...rest}
     >
       {children}

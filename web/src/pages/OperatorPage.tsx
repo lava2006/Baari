@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CALL_NEXT_LOCK_MS, CONFIG } from '@shared/config';
 import { normalizeIndianPhone } from '@shared/logic/index';
-import type { OperatorQueue } from '@shared/types';
+import type { AlertDeliveryStatus, OperatorQueue, OperatorTokenRow } from '@shared/types';
 import { ApiError, getApiClient } from '../api/client';
 import {
   Banner,
@@ -14,6 +14,7 @@ import {
   StatusPill,
   Toast,
 } from '../components';
+import { ContactActions } from '../components/ContactActions';
 import {
   BackspaceIcon,
   LockIcon,
@@ -35,12 +36,14 @@ import {
   setOperatorJoinKey,
   setOperatorSession,
 } from '../utils/storage';
+import { buildAbsoluteJoinUrl, isLocalhostUrl } from '../utils/url';
 
 interface OperatorPageProps {
   queueId: string;
   theme: Theme;
   onToggleTheme: () => void;
   onNavigate: (path: string) => void;
+  onBack: () => void;
 }
 
 export default function OperatorPage({
@@ -48,6 +51,7 @@ export default function OperatorPage({
   theme,
   onToggleTheme,
   onNavigate,
+  onBack,
 }: OperatorPageProps) {
   const { lang, t } = useT();
   const [session, setSession] = useState<string | null>(() => getOperatorSession(queueId));
@@ -56,6 +60,8 @@ export default function OperatorPage({
   const [pinBusy, setPinBusy] = useState(false);
 
   const [queue, setQueue] = useState<OperatorQueue | null>(null);
+  const [tokenRows, setTokenRows] = useState<OperatorTokenRow[]>([]);
+  const [activeTab, setActiveTab] = useState<'tokens' | 'alerts'>('tokens');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -79,8 +85,12 @@ export default function OperatorPage({
     if (!session) return;
     try {
       const api = await getApiClient();
-      const q = await api.getOperatorQueue(queueId, session);
+      const [q, list] = await Promise.all([
+        api.getOperatorQueue(queueId, session),
+        api.getOperatorTokens(queueId, session),
+      ]);
       setQueue(q);
+      setTokenRows(list.tokens);
       setOperatorJoinKey(queueId, q.joinKey);
       setError(null);
     } catch (err) {
@@ -264,10 +274,55 @@ export default function OperatorPage({
     }
   };
 
+  const deliveryBadge = (d: AlertDeliveryStatus) => {
+    const map: Record<AlertDeliveryStatus, { label: string; bg: string; ink: string; border: string }> = {
+      sent: {
+        label: t('op.alertSent'),
+        bg: 'var(--status-your-turn-bg)',
+        ink: 'var(--status-your-turn-ink)',
+        border: 'var(--status-your-turn-border)',
+      },
+      failed: {
+        label: t('op.alertFailed'),
+        bg: 'var(--status-missed-bg)',
+        ink: 'var(--status-missed-ink)',
+        border: 'var(--status-missed-border)',
+      },
+      no_phone: {
+        label: t('op.alertNoPhone'),
+        bg: 'var(--status-served-bg)',
+        ink: 'var(--status-served-ink)',
+        border: 'var(--status-served-border)',
+      },
+      pending: {
+        label: t('op.alertPending'),
+        bg: 'var(--status-waiting-bg)',
+        ink: 'var(--status-waiting-ink)',
+        border: 'var(--status-waiting-border)',
+      },
+    };
+    const s = map[d];
+    return (
+      <span
+        className="inline-flex items-center rounded-[var(--radius-pill)] border px-2.5 py-0.5 text-xs font-semibold"
+        style={{ backgroundColor: s.bg, color: s.ink, borderColor: s.border }}
+      >
+        {s.label}
+      </span>
+    );
+  };
+
   if (!session) {
     const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
     return (
-      <Screen theme={theme} onToggleTheme={onToggleTheme} title={t('op.pinTitle')}>
+      <Screen
+        theme={theme}
+        onToggleTheme={onToggleTheme}
+        headerTitle={t('op.pinTitle')}
+        breadcrumb={t('hub.title')}
+        title={t('op.pinTitle')}
+        onBack={onBack}
+      >
         <p className="text-base text-text-muted">{t('op.pinSubtitle')}</p>
         <Card className="space-y-5 py-6">
           <div
@@ -280,7 +335,7 @@ export default function OperatorPage({
                 key={i}
                 className={[
                   'h-4 w-4 rounded-full border-2 transition-colors',
-                  i < pin.length ? 'border-accent bg-accent' : 'border-border bg-transparent',
+                  i < pin.length ? 'border-accent bg-accent' : 'border-border-strong bg-transparent',
                 ].join(' ')}
               />
             ))}
@@ -326,7 +381,6 @@ export default function OperatorPage({
               <BackspaceIcon width={22} height={22} />
             </button>
           </div>
-          <p className="text-center text-xs text-text-muted">Demo PIN: 1234</p>
         </Card>
       </Screen>
     );
@@ -334,9 +388,9 @@ export default function OperatorPage({
 
   if (loading && !queue) {
     return (
-      <Screen theme={theme} onToggleTheme={onToggleTheme}>
-        <Skeleton className="h-36 w-full" />
-        <Skeleton className="h-16 w-full" />
+      <Screen theme={theme} onToggleTheme={onToggleTheme} headerTitle={t('hub.operatorCard')} onBack={onBack}>
+        <Skeleton className="h-44 w-full" />
+        <Skeleton className="h-24 w-full" />
       </Screen>
     );
   }
@@ -352,24 +406,36 @@ export default function OperatorPage({
       })
     : '';
 
+  const calledRow = tokenRows.find((r) => r.status === 'called');
+  const activeRows = tokenRows.filter((r) => r.status === 'called' || r.status === 'waiting' || r.status === 'missed');
+  const alertRows = tokenRows.filter((r) => r.alertedAt !== null || r.alertDelivery === 'failed');
+  const showLocalhostWarn = queue ? isLocalhostUrl(buildAbsoluteJoinUrl(queue.queueId, queue.joinKey)) : false;
+
   return (
-    <Screen theme={theme} onToggleTheme={onToggleTheme}>
+    <Screen
+      theme={theme}
+      onToggleTheme={onToggleTheme}
+      headerTitle={t('hub.operatorCard')}
+      breadcrumb={queue?.name}
+      onBack={onBack}
+      maxWidthClass="max-w-3xl"
+    >
       {error ? (
         <Banner tone="error" actionLabel={t('common.retry')} onAction={() => void fetchQueue()}>
           {error}
         </Banner>
       ) : null}
 
+      {showLocalhostWarn ? <Banner tone="warning">{t('common.localhostWarn')}</Banner> : null}
+
       {queue ? (
         <>
-          <Card
-            className="space-y-4"
-            style={{ backgroundColor: '#0F1629', borderColor: '#314066', color: '#F5F2EB' }}
-          >
-            <div className="flex items-start justify-between gap-2">
+          {/* Dominant Now Serving dashboard hero */}
+          <Card className="space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
-                <p className="text-sm font-semibold text-[#B6BFD6]">{queue.name}</p>
-                <p className="text-xs text-[#B6BFD6]">
+                <h1 className="text-lg font-extrabold text-text">{queue.name}</h1>
+                <p className="text-xs font-medium text-text-muted">
                   {t('common.updated')}: {updatedTime}
                   {wakeActive ? ` · ${t('common.keepAwakeOn')}` : ''}
                 </p>
@@ -387,26 +453,31 @@ export default function OperatorPage({
               />
             </div>
 
-            <div className="flex items-end justify-between gap-4 py-1">
+            <div className="flex flex-wrap items-end justify-between gap-4 border-y border-border py-4">
               <div>
-                <p className="text-xs font-semibold tracking-wider text-[#B6BFD6] uppercase">
+                <p className="text-xs font-bold tracking-wider text-text-muted uppercase">
                   {t('common.nowServing')}
                 </p>
-                <p
-                  className="baari-big-number text-[#F5F2EB]"
-                  style={{ fontSize: 'clamp(4rem, 24vw, 6.5rem)' }}
-                >
+                <p className="baari-big-number text-text">
                   {queue.nowServing > 0 ? queue.nowServing : '—'}
                 </p>
               </div>
-              <div className="grid grid-cols-2 gap-3 text-right">
+              <div className="grid grid-cols-2 gap-4 text-right">
                 <div>
-                  <p className="text-xs text-[#B6BFD6]">{t('common.waitingCount')}</p>
-                  <p className="text-2xl font-extrabold tabular-nums">{queue.waitingCount}</p>
+                  <p className="text-xs font-semibold text-text-muted uppercase">
+                    {t('common.waitingCount')}
+                  </p>
+                  <p className="text-3xl font-extrabold tabular-nums text-text">
+                    {queue.waitingCount}
+                  </p>
                 </div>
                 <div>
-                  <p className="text-xs text-[#B6BFD6]">{t('common.servedCount')}</p>
-                  <p className="text-2xl font-extrabold tabular-nums">{queue.servedCount}</p>
+                  <p className="text-xs font-semibold text-text-muted uppercase">
+                    {t('common.servedCount')}
+                  </p>
+                  <p className="text-3xl font-extrabold tabular-nums text-text">
+                    {queue.servedCount}
+                  </p>
                 </div>
               </div>
             </div>
@@ -419,7 +490,6 @@ export default function OperatorPage({
                   disabled={cooldownActive || isPaused}
                   onClick={() => void handleCallNext()}
                   className="min-h-[64px] text-lg font-extrabold"
-                  style={{ backgroundColor: '#F59E0B', color: '#0B1020' }}
                 >
                   {cooldownActive ? (
                     <span>{t('op.cooldown')}</span>
@@ -435,7 +505,7 @@ export default function OperatorPage({
                 {cooldownActive ? (
                   <div
                     aria-hidden="true"
-                    className="absolute bottom-0 left-0 h-1.5 bg-[#0B1020]/50 transition-all duration-75"
+                    className="absolute bottom-0 left-0 h-1.5 bg-accent-ink/45 transition-all duration-75"
                     style={{ width: `${Math.round(cooldownProgress * 100)}%` }}
                   />
                 ) : null}
@@ -443,12 +513,35 @@ export default function OperatorPage({
             ) : null}
           </Card>
 
-          <div className="grid grid-cols-2 gap-2.5">
+          {/* Contact currently called token directly */}
+          {calledRow?.phone ? (
+            <Card className="space-y-2.5 border-[var(--status-your-turn-border)]">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-sm font-bold text-text">
+                  {t('op.contactCurrent')} — #{calledRow.number}
+                  {calledRow.name ? ` · ${calledRow.name}` : ''}
+                </p>
+                <StatusPill status="your_turn" />
+              </div>
+              <ContactActions
+                phone={calledRow.phone}
+                tokenId={calledRow.tokenId}
+                tokenNumber={calledRow.number}
+                placeName={queue.name}
+                peopleAhead={0}
+                defaultLang={calledRow.lang}
+                onCopied={() => setToastMsg(t('common.msgCopied'))}
+              />
+            </Card>
+          ) : null}
+
+          {/* Grouped secondary action toolbar */}
+          <Card className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
             <Button
               variant="secondary"
               disabled={isClosed || queue.nowServing === 0}
               onClick={() => void handleNotHere()}
-              className="flex-col gap-0.5 py-2.5"
+              className="flex-col gap-0.5 px-2 py-2.5"
             >
               <span className="flex items-center gap-1.5 text-sm font-bold">
                 <XCircleIcon width={16} height={16} />
@@ -456,12 +549,11 @@ export default function OperatorPage({
               </span>
               <span lang="hi" className="text-[11px] font-medium text-text-muted">मौजूद नहीं</span>
             </Button>
-
             <Button
               variant="secondary"
               disabled={isClosed}
               onClick={() => setRecallOpen(true)}
-              className="flex-col gap-0.5 py-2.5"
+              className="flex-col gap-0.5 px-2 py-2.5"
             >
               <span className="flex items-center gap-1.5 text-sm font-bold">
                 <RotateCcwIcon width={16} height={16} />
@@ -469,12 +561,11 @@ export default function OperatorPage({
               </span>
               <span lang="hi" className="text-[11px] font-medium text-text-muted">फिर बुलाएं</span>
             </Button>
-
             <Button
               variant="secondary"
               disabled={isClosed}
               onClick={() => setIssueOpen(true)}
-              className="flex-col gap-0.5 py-2.5"
+              className="flex-col gap-0.5 px-2 py-2.5"
             >
               <span className="flex items-center gap-1.5 text-sm font-bold">
                 <PlusIcon width={16} height={16} />
@@ -482,12 +573,11 @@ export default function OperatorPage({
               </span>
               <span lang="hi" className="text-[11px] font-medium text-text-muted">नंबर जारी करें</span>
             </Button>
-
             <Button
               variant="secondary"
               disabled={isClosed}
               onClick={() => void handleStatusChange(isPaused ? 'serving' : 'paused')}
-              className="flex-col gap-0.5 py-2.5"
+              className="flex-col gap-0.5 px-2 py-2.5"
             >
               <span className="flex items-center gap-1.5 text-sm font-bold">
                 {isPaused ? <PlayIcon width={16} height={16} /> : <PauseIcon width={16} height={16} />}
@@ -497,57 +587,148 @@ export default function OperatorPage({
                 {isPaused ? 'फिर शुरू करें' : 'रोकें'}
               </span>
             </Button>
-          </div>
+          </Card>
 
-          <Card className="space-y-2.5">
-            <h2 className="text-sm font-bold tracking-wide text-text-muted uppercase">
-              {t('op.upNext')}
-            </h2>
-            {queue.waitingTokens.length === 0 ? (
-              <p className="text-sm text-text-muted">{t('op.emptyWaiting')}</p>
+          {/* Tabs: Tokens list / Alerts panel */}
+          <Card className="space-y-4">
+            <div className="flex items-center gap-2 border-b border-border pb-3">
+              <button
+                type="button"
+                aria-pressed={activeTab === 'tokens'}
+                onClick={() => setActiveTab('tokens')}
+                className={[
+                  'min-h-[48px] rounded-[var(--radius-md)] px-4 text-sm font-bold',
+                  activeTab === 'tokens'
+                    ? 'bg-accent text-accent-ink'
+                    : 'bg-surface-sunken text-text-muted',
+                ].join(' ')}
+              >
+                {t('op.upNext')} ({activeRows.length})
+              </button>
+              <button
+                type="button"
+                aria-pressed={activeTab === 'alerts'}
+                onClick={() => setActiveTab('alerts')}
+                className={[
+                  'min-h-[48px] rounded-[var(--radius-md)] px-4 text-sm font-bold',
+                  activeTab === 'alerts'
+                    ? 'bg-accent text-accent-ink'
+                    : 'bg-surface-sunken text-text-muted',
+                ].join(' ')}
+              >
+                {t('op.alertsTab')} ({alertRows.length})
+              </button>
+            </div>
+
+            {activeTab === 'tokens' ? (
+              activeRows.length === 0 ? (
+                <p className="py-4 text-center text-sm text-text-muted">{t('op.emptyWaiting')}</p>
+              ) : (
+                <div className="divide-y divide-border">
+                  {activeRows.slice(0, 25).map((row) => (
+                    <div key={row.tokenId} className="space-y-2.5 py-3.5 first:pt-0 last:pb-0">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5">
+                          <span className="text-lg font-extrabold tabular-nums text-text">
+                            #{row.number}
+                          </span>
+                          {row.name ? (
+                            <span className="text-sm font-semibold text-text-muted">{row.name}</span>
+                          ) : null}
+                          {row.recalled ? (
+                            <span className="rounded-[var(--radius-pill)] bg-warm-soft px-2 py-0.5 text-[11px] font-bold text-warm-ink">
+                              Recalled
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {deliveryBadge(row.alertDelivery)}
+                          <StatusPill
+                            status={
+                              row.status === 'called'
+                                ? 'your_turn'
+                                : row.status === 'missed'
+                                  ? 'missed'
+                                  : 'waiting'
+                            }
+                          />
+                        </div>
+                      </div>
+                      {row.phone ? (
+                        <ContactActions
+                          phone={row.phone}
+                          tokenId={row.tokenId}
+                          tokenNumber={row.number}
+                          placeName={queue.name}
+                          peopleAhead={row.status === 'called' ? 0 : Math.max(1, row.number - queue.nowServing)}
+                          defaultLang={row.lang}
+                          onCopied={() => setToastMsg(t('common.msgCopied'))}
+                        />
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              )
+            ) : alertRows.length === 0 ? (
+              <p className="py-4 text-center text-sm text-text-muted">{t('op.alertsEmpty')}</p>
             ) : (
-              <div className="flex flex-wrap gap-2">
-                {queue.waitingTokens.slice(0, 10).map((wt) => (
-                  <span
-                    key={wt.number}
-                    className={[
-                      'inline-flex items-center gap-1 rounded-[var(--radius-sm)] border px-3 py-1.5 text-sm font-bold tabular-nums',
-                      wt.recalled
-                        ? 'border-accent bg-accent-soft text-accent-soft-ink'
-                        : 'border-border bg-surface-sunken text-text',
-                    ].join(' ')}
-                  >
-                    #{wt.number}
-                    {wt.name ? ` ${wt.name}` : ''}
-                  </span>
+              <div className="divide-y divide-border">
+                {alertRows.map((row) => (
+                  <div key={row.tokenId} className="space-y-2 py-3 first:pt-0 last:pb-0">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="text-base font-bold tabular-nums text-text">
+                          #{row.number} {row.name ? `· ${row.name}` : ''}
+                        </span>
+                        <p className="text-xs text-text-muted">
+                          {row.alertedAt
+                            ? new Date(row.alertedAt).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })
+                            : '—'}
+                        </p>
+                      </div>
+                      {deliveryBadge(row.alertDelivery)}
+                    </div>
+                    {row.phone ? (
+                      <ContactActions
+                        phone={row.phone}
+                        tokenId={row.tokenId}
+                        tokenNumber={row.number}
+                        placeName={queue.name}
+                        peopleAhead={Math.max(0, row.number - queue.nowServing)}
+                        defaultLang={row.lang}
+                        onCopied={() => setToastMsg(t('common.msgCopied'))}
+                      />
+                    ) : null}
+                  </div>
                 ))}
               </div>
             )}
+
+            <p className="border-t border-border pt-3 text-xs text-text-muted">{t('op.honestyNote')}</p>
           </Card>
 
-          <Card className="space-y-2.5">
-            <h2 className="text-sm font-bold tracking-wide text-text-muted uppercase">
-              {t('op.links')}
-            </h2>
-            <div className="grid grid-cols-2 gap-2">
-              <Button variant="secondary" onClick={() => onNavigate(`/q/${queueId}/poster`)}>
-                <PrinterIcon width={16} height={16} />
-                <span>Poster</span>
-              </Button>
-              <Button variant="secondary" onClick={() => onNavigate(`/q/${queueId}/board`)}>
-                <MonitorIcon width={16} height={16} />
-                <span>Board</span>
-              </Button>
-            </div>
-            <div className="flex gap-2 pt-1">
-              {!isClosed ? (
-                <Button variant="danger" fullWidth onClick={() => setCloseOpen(true)}>
-                  {t('op.closeQueue')}
+          {/* Screens & separated destructive section */}
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Card className="space-y-2.5">
+              <p className="text-xs font-bold tracking-wider text-text-muted uppercase">
+                {t('op.links')}
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <Button variant="secondary" onClick={() => onNavigate(`/q/${queueId}/poster`)}>
+                  <PrinterIcon width={16} height={16} />
+                  <span>Poster</span>
                 </Button>
-              ) : null}
+                <Button variant="secondary" onClick={() => onNavigate(`/q/${queueId}/board`)}>
+                  <MonitorIcon width={16} height={16} />
+                  <span>Board</span>
+                </Button>
+              </div>
               <Button
-                variant="secondary"
-                className="shrink-0 whitespace-nowrap"
+                variant="ghost"
+                fullWidth
                 onClick={() => {
                   clearOperatorSession(queueId);
                   setSession(null);
@@ -556,12 +737,25 @@ export default function OperatorPage({
                 <LockIcon width={16} height={16} />
                 <span>{t('op.signOut')}</span>
               </Button>
-            </div>
-          </Card>
+            </Card>
+
+            <Card className="space-y-2.5 border-[var(--status-missed-border)]/40">
+              <p className="text-xs font-bold tracking-wider text-text-muted uppercase">
+                {t('op.dangerZone')}
+              </p>
+              {!isClosed ? (
+                <Button variant="danger" fullWidth onClick={() => setCloseOpen(true)}>
+                  {t('op.closeQueue')}
+                </Button>
+              ) : (
+                <StatusPill status="closed" />
+              )}
+            </Card>
+          </div>
         </>
       ) : null}
 
-      {/* Recall sheet */}
+      {/* Recall modal */}
       {recallOpen && queue ? (
         <div
           role="dialog"
@@ -570,18 +764,11 @@ export default function OperatorPage({
           className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 sm:items-center"
         >
           <Card className="w-full max-w-sm space-y-4">
-            <BilingualLine
-              en={t('op.recallTitle')}
-              hi="नंबर फिर बुलाएं"
-              as="h2"
-              className="text-lg font-bold"
-            />
+            <BilingualLine en={t('op.recallTitle')} hi="नंबर फिर बुलाएं" as="h2" className="text-lg font-bold" />
             <p className="text-sm text-text-muted">{t('op.recallHint')}</p>
             {queue.missedNumbers.length > 0 ? (
               <div className="space-y-1.5">
-                <p className="text-xs font-semibold text-text-muted uppercase">
-                  {t('op.missedHeading')}
-                </p>
+                <p className="text-xs font-semibold text-text-muted uppercase">{t('op.missedHeading')}</p>
                 <div className="flex flex-wrap gap-2">
                   {queue.missedNumbers.map((n) => (
                     <button
@@ -610,11 +797,7 @@ export default function OperatorPage({
               <Button variant="secondary" fullWidth onClick={() => setRecallOpen(false)}>
                 {t('common.cancel')}
               </Button>
-              <Button
-                variant="primary"
-                fullWidth
-                onClick={() => void handleRecall(Number(recallInput))}
-              >
+              <Button variant="primary" fullWidth onClick={() => void handleRecall(Number(recallInput))}>
                 {t('op.recallSubmit')}
               </Button>
             </div>
@@ -622,7 +805,7 @@ export default function OperatorPage({
         </div>
       ) : null}
 
-      {/* Issue paper number sheet (with optional phone for SMS per F3) */}
+      {/* Issue paper slip modal */}
       {issueOpen ? (
         <div
           role="dialog"
@@ -659,7 +842,7 @@ export default function OperatorPage({
         </div>
       ) : null}
 
-      {/* Walk-in slip modal */}
+      {/* Walk-in slip result */}
       {issuedNumber !== null && queue ? (
         <div
           role="dialog"
@@ -700,11 +883,7 @@ export default function OperatorPage({
               <Button variant="secondary" fullWidth onClick={() => setCloseOpen(false)}>
                 {t('common.cancel')}
               </Button>
-              <Button
-                variant="danger"
-                fullWidth
-                onClick={() => void handleStatusChange('closed')}
-              >
+              <Button variant="danger" fullWidth onClick={() => void handleStatusChange('closed')}>
                 {t('op.closeConfirmAction')}
               </Button>
             </div>

@@ -3,6 +3,7 @@ import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from '
 import { handler } from './handler.js';
 
 const PORT = Number(process.env.PORT || '3001');
+const HOST = process.env.HOST || '127.0.0.1';
 
 function readBody(req: NodeJS.ReadableStream): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -32,7 +33,7 @@ const server = createServer(async (req, res) => {
     requestContext: {
       accountId: 'local',
       apiId: 'local',
-      domainName: 'localhost',
+      domainName: req.headers.host || 'localhost',
       domainPrefix: 'local',
       http: {
         method: req.method || 'GET',
@@ -62,12 +63,15 @@ const server = createServer(async (req, res) => {
   res.end(result.body ?? '');
 });
 
-server.listen(PORT, '127.0.0.1', () => {
+server.listen(PORT, HOST, () => {
   console.log(
     JSON.stringify({
       level: 'info',
       event: 'local_api_listening',
-      url: `http://127.0.0.1:${PORT}`,
+      host: HOST,
+      port: PORT,
+      url: `http://${HOST === '0.0.0.0' ? '127.0.0.1' : HOST}:${PORT}`,
+      allowLanCors: process.env.ALLOW_LAN_CORS === 'true',
     })
   );
 });

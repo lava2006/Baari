@@ -16,7 +16,8 @@ import { ColdNightSection } from '../components/ColdNightSection';
 import { useT } from '../i18n/useT';
 import type { Theme } from '../theme/useTheme';
 import { unlockAlertAudio } from '../utils/alert';
-import { getDeviceTokenId, setDeviceTokenId } from '../utils/storage';
+import { getDeviceTokenId, setDeviceTokenId, setTokenQueueOrigin } from '../utils/storage';
+import { buildJoinPath } from '../utils/url';
 
 interface JoinPageProps {
   queueId: string;
@@ -24,6 +25,7 @@ interface JoinPageProps {
   theme: Theme;
   onToggleTheme: () => void;
   onNavigate: (path: string) => void;
+  onBack: () => void;
 }
 
 export default function JoinPage({
@@ -32,6 +34,7 @@ export default function JoinPage({
   theme,
   onToggleTheme,
   onNavigate,
+  onBack,
 }: JoinPageProps) {
   const { lang, t } = useT();
   const [queue, setQueue] = useState<PublicQueue | null>(null);
@@ -53,6 +56,7 @@ export default function JoinPage({
       if (existing) {
         try {
           await api.getToken(existing);
+          setTokenQueueOrigin(existing, queueId, buildJoinPath(queueId, joinKey));
           onNavigate(`/t/${existing}`);
           return;
         } catch {
@@ -65,7 +69,7 @@ export default function JoinPage({
     } finally {
       setLoading(false);
     }
-  }, [queueId, onNavigate]);
+  }, [queueId, joinKey, onNavigate]);
 
   useEffect(() => {
     void loadQueue();
@@ -73,6 +77,10 @@ export default function JoinPage({
 
   const handleJoin = async () => {
     unlockAlertAudio();
+    if (!joinKey.trim()) {
+      setJoinError('wrong_key');
+      return;
+    }
     if (phone.trim().length > 0 && !normalizeIndianPhone(phone)) {
       setPhoneError(t('join.phoneError'));
       return;
@@ -90,6 +98,7 @@ export default function JoinPage({
         existingTokenId: getDeviceTokenId(queueId),
       });
       setDeviceTokenId(queueId, res.tokenId);
+      setTokenQueueOrigin(res.tokenId, queueId, buildJoinPath(queueId, joinKey));
       onNavigate(`/t/${res.tokenId}`);
     } catch (err) {
       if (err instanceof ApiError && err.status === 403) {
@@ -106,7 +115,7 @@ export default function JoinPage({
 
   if (loading) {
     return (
-      <Screen theme={theme} onToggleTheme={onToggleTheme}>
+      <Screen theme={theme} onToggleTheme={onToggleTheme} headerTitle={t('join.title')} onBack={onBack}>
         <Skeleton className="h-10 w-2/3" />
         <Card className="space-y-4">
           <Skeleton className="h-20 w-full" />
@@ -118,7 +127,13 @@ export default function JoinPage({
 
   if (loadError) {
     return (
-      <Screen theme={theme} onToggleTheme={onToggleTheme} title={loadError === 'not_found' ? t('notFound.title') : t('join.errNetworkTitle')}>
+      <Screen
+        theme={theme}
+        onToggleTheme={onToggleTheme}
+        headerTitle={t('join.title')}
+        title={loadError === 'not_found' ? t('notFound.title') : t('join.errNetworkTitle')}
+        onBack={onBack}
+      >
         <Banner tone="error" actionLabel={t('common.retry')} onAction={() => void loadQueue()}>
           {loadError === 'not_found' ? t('notFound.body') : t('join.errNetworkBody')}
         </Banner>
@@ -131,6 +146,7 @@ export default function JoinPage({
     );
   }
 
+  const missingOrBadKey = !joinKey.trim() || joinError === 'wrong_key';
   const isClosed = queue?.status === 'closed' || joinError === 'closed';
   const startLabel = queue?.serviceStart ? formatClockIst(new Date(queue.serviceStart)) : null;
 
@@ -138,8 +154,11 @@ export default function JoinPage({
     <Screen
       theme={theme}
       onToggleTheme={onToggleTheme}
+      headerTitle={t('join.title')}
+      breadcrumb={queue?.name}
+      onBack={onBack}
       footer={
-        !isClosed && joinError !== 'wrong_key' ? (
+        !isClosed && !missingOrBadKey ? (
           <Button variant="primary" fullWidth loading={submitting} onClick={() => void handleJoin()}>
             {submitting ? t('join.ctaBusy') : t('join.cta')}
           </Button>
@@ -178,7 +197,7 @@ export default function JoinPage({
         />
       ) : null}
 
-      {joinError === 'wrong_key' ? (
+      {missingOrBadKey ? (
         <Banner tone="error">
           <div className="space-y-0.5">
             <p className="font-bold">{t('join.errWrongKeyTitle')}</p>
@@ -205,11 +224,11 @@ export default function JoinPage({
         </Banner>
       ) : null}
 
-      {queue && !isClosed && joinError !== 'wrong_key' ? (
+      {queue && !isClosed && !missingOrBadKey ? (
         <>
-          <Card className="space-y-3">
+          <Card className="space-y-3.5">
             <div className="grid grid-cols-2 gap-3 text-center">
-              <div className="rounded-[var(--radius-md)] bg-surface-sunken p-3">
+              <div className="rounded-[var(--radius-md)] bg-surface-sunken p-3.5">
                 <p className="text-xs font-semibold text-text-muted uppercase">
                   {t('common.waitingCount')}
                 </p>
@@ -217,7 +236,7 @@ export default function JoinPage({
                   {queue.waitingCount}
                 </p>
               </div>
-              <div className="rounded-[var(--radius-md)] bg-surface-sunken p-3">
+              <div className="rounded-[var(--radius-md)] bg-surface-sunken p-3.5">
                 <p className="text-xs font-semibold text-text-muted uppercase">
                   {t('common.servingStarts')}
                 </p>

@@ -9,6 +9,7 @@ import type {
   JoinQueueResponse,
   LoginResponse,
   OperatorQueue,
+  OperatorTokensResponse,
   PublicQueue,
   QueueStatus,
   RecallResponse,
@@ -28,8 +29,9 @@ export class ApiError extends Error {
 }
 
 /**
- * Exact 11-endpoint Baari API contract (docs/PRD.md).
- * Switch between mock (browser) and real (AWS HTTP API) via VITE_API_MODE=mock|real.
+ * Baari API contract (docs/PRD.md + operator-only GET /queues/{id}/tokens).
+ * Defaults to `real` so shared/multi-device flows always work across phones.
+ * Opt into browser-only mock mode explicitly with `VITE_API_MODE=mock`.
  */
 export interface BaariApiClient {
   readonly mode: 'mock' | 'real';
@@ -37,6 +39,7 @@ export interface BaariApiClient {
   login(queueId: string, pin: string): Promise<LoginResponse>;
   getQueue(queueId: string): Promise<PublicQueue>;
   getOperatorQueue(queueId: string, operatorToken: string): Promise<OperatorQueue>;
+  getOperatorTokens(queueId: string, operatorToken: string): Promise<OperatorTokensResponse>;
   joinQueue(queueId: string, input: JoinQueueInput): Promise<JoinQueueResponse>;
   issueToken(
     queueId: string,
@@ -61,18 +64,18 @@ export interface BaariApiClient {
   coldCheck(queueId: string, operatorToken: string): Promise<ColdCheckResponse>;
 }
 
-const API_MODE = (import.meta.env.VITE_API_MODE as string | undefined) === 'real' ? 'real' : 'mock';
+const API_MODE = (import.meta.env.VITE_API_MODE as string | undefined) === 'mock' ? 'mock' : 'real';
 
 let cachedClient: BaariApiClient | null = null;
 
 export async function getApiClient(): Promise<BaariApiClient> {
   if (cachedClient) return cachedClient;
-  if (API_MODE === 'real') {
-    const mod = await import('./realClient');
-    cachedClient = mod.createRealClient();
-  } else {
+  if (API_MODE === 'mock') {
     const mod = await import('./mockClient');
     cachedClient = mod.createMockClient();
+  } else {
+    const mod = await import('./realClient');
+    cachedClient = mod.createRealClient();
   }
   return cachedClient;
 }

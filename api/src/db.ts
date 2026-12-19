@@ -1,4 +1,4 @@
-import type { Lang, Queue, Token } from './types.js';
+import type { AlertDeliveryStatus, Lang, Queue, Token } from './types.js';
 
 export class StoreError extends Error {
   readonly code: 'QUEUE_CLOSED' | 'VERSION_CONFLICT' | 'NOT_FOUND';
@@ -56,6 +56,12 @@ export interface BaariStore {
   }): Promise<void>;
   /** Conditional write on `alertedAt === null` so alert SMS sends at most once. */
   claimTokenAlert(queueId: string, tokenNumber: number, alertedAt: string): Promise<boolean>;
+  /** Persists the operator-visible alert delivery status (`sent` | `failed` | `no_phone`). */
+  recordTokenAlertDelivery(
+    queueId: string,
+    tokenNumber: number,
+    delivery: AlertDeliveryStatus
+  ): Promise<void>;
   /** Persists cold-night flag & returns true only the first time operator alert should fire. */
   markColdNight(queueId: string, coldLowC: number, nowIso: string): Promise<boolean>;
 }
@@ -160,6 +166,7 @@ export function createInMemoryStore(): BaariStore {
         calledAt: null,
         servedAt: null,
         alertedAt: null,
+        alertDelivery: params.phone ? 'pending' : 'no_phone',
         ttl: params.ttl,
       };
 
@@ -210,6 +217,12 @@ export function createInMemoryStore(): BaariStore {
       if (!tok || tok.alertedAt !== null) return false;
       tok.alertedAt = alertedAt;
       return true;
+    },
+
+    async recordTokenAlertDelivery(queueId, tokenNumber, delivery) {
+      const tok = tokensByQueue.get(queueId)?.get(tokenNumber);
+      if (!tok) return;
+      tok.alertDelivery = delivery;
     },
 
     async markColdNight(queueId, coldLowC, nowIso) {

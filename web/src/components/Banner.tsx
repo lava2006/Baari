@@ -16,31 +16,31 @@ const toneStyles: Record<BannerTone, { bg: string; border: string; ink: string; 
     bg: 'var(--status-waiting-bg)',
     border: 'var(--status-waiting-border)',
     ink: 'var(--status-waiting-ink)',
-    icon: <InfoIcon className="mt-0.5 shrink-0" width={20} height={20} />,
+    icon: <InfoIcon className="mt-0.5 shrink-0" width={18} height={18} />,
   },
   warning: {
     bg: 'var(--status-get-ready-bg)',
     border: 'var(--status-get-ready-border)',
     ink: 'var(--status-get-ready-ink)',
-    icon: <AlertTriangleIcon className="mt-0.5 shrink-0" width={20} height={20} />,
+    icon: <AlertTriangleIcon className="mt-0.5 shrink-0" width={18} height={18} />,
   },
   offline: {
-    bg: 'var(--color-accent-soft)',
-    border: 'var(--color-accent-ring)',
-    ink: 'var(--color-accent-soft-ink)',
-    icon: <WifiOffIcon className="mt-0.5 shrink-0" width={20} height={20} />,
+    bg: 'var(--status-paused-bg)',
+    border: 'var(--status-paused-border)',
+    ink: 'var(--status-paused-ink)',
+    icon: <WifiOffIcon className="mt-0.5 shrink-0" width={18} height={18} />,
   },
   error: {
     bg: 'var(--status-missed-bg)',
     border: 'var(--status-missed-border)',
     ink: 'var(--status-missed-ink)',
-    icon: <XCircleIcon className="mt-0.5 shrink-0" width={20} height={20} />,
+    icon: <XCircleIcon className="mt-0.5 shrink-0" width={18} height={18} />,
   },
   success: {
     bg: 'var(--status-your-turn-bg)',
     border: 'var(--status-your-turn-border)',
     ink: 'var(--status-your-turn-ink)',
-    icon: <CheckCircleIcon className="mt-0.5 shrink-0" width={20} height={20} />,
+    icon: <CheckCircleIcon className="mt-0.5 shrink-0" width={18} height={18} />,
   },
 };
 
@@ -51,7 +51,7 @@ export function Banner({ tone, children, actionLabel, onAction, className = '' }
     <div
       role={tone === 'error' ? 'alert' : 'status'}
       className={[
-        'flex items-start gap-3 rounded-[var(--radius-md)] border px-4 py-3 text-sm font-medium leading-snug',
+        'flex items-start gap-2.5 rounded-[var(--radius-md)] border px-4 py-3 text-sm font-medium leading-snug',
         className,
       ]
         .filter(Boolean)
@@ -64,7 +64,7 @@ export function Banner({ tone, children, actionLabel, onAction, className = '' }
     >
       {style.icon}
       <div className="flex flex-1 flex-wrap items-center justify-between gap-2">
-        <span>{children}</span>
+        <div className="min-w-0 flex-1">{children}</div>
         {actionLabel && onAction ? (
           <button
             type="button"

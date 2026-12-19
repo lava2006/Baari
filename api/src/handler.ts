@@ -32,8 +32,11 @@ import {
 } from './logic/index.js';
 import { createSmsSenderFromEnv, type SmsSender } from './sms.js';
 import type {
+  AlertDeliveryStatus,
   Lang,
   OperatorQueue,
+  OperatorTokenRow,
+  OperatorTokensResponse,
   PublicQueue,
   PublicToken,
   QueueStatus,
@@ -49,24 +52,50 @@ export interface AppDeps {
   weather: WeatherClient;
   signingSecret: string;
   allowedOrigins: string[];
+  allowLanCors?: boolean;
   publicBaseUrl: string;
   rateLimiter: RateLimiter;
   nowFn?: () => Date;
 }
 
-const DEFAULT_ORIGINS = ['http://localhost:5173', 'http://127.0.0.1:5173', 'http://127.0.0.1:4173'];
+const DEFAULT_ORIGINS = [
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  'http://127.0.0.1:4173',
+  'http://localhost:4173',
+];
 
-function structuredLog(level: 'info' | 'warn' | 'error', event: string, meta: Record<string, unknown> = {}): void {
+const PRIVATE_IPV4_ORIGIN_RE =
+  /^https?:\/\/(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})(?::\d{1,5})?$/;
+
+function structuredLog(
+  level: 'info' | 'warn' | 'error',
+  event: string,
+  meta: Record<string, unknown> = {}
+): void {
   // Never log phone numbers, PINs, joinKeys, or secrets.
   console.log(JSON.stringify({ ts: new Date().toISOString(), level, event, ...meta }));
 }
 
-function resolveCorsOrigin(requestOrigin: string | undefined, allowedOrigins: string[]): string | null {
-  if (!requestOrigin) return null;
-  if (allowedOrigins.includes('*')) return requestOrigin;
-  if (allowedOrigins.includes(requestOrigin)) return requestOrigin;
-  if (requestOrigin.endsWith('.amplifyapp.com')) return requestOrigin;
-  return null;
+export function isAllowedOrigin(
+  requestOrigin: string | undefined,
+  allowedOrigins: string[],
+  allowLanCors = false
+): boolean {
+  if (!requestOrigin) return false;
+  if (allowedOrigins.includes('*')) return true;
+  if (allowedOrigins.includes(requestOrigin)) return true;
+  if (requestOrigin.endsWith('.amplifyapp.com')) return true;
+  if (allowLanCors && PRIVATE_IPV4_ORIGIN_RE.test(requestOrigin)) return true;
+  return false;
+}
+
+function resolveCorsOrigin(
+  requestOrigin: string | undefined,
+  allowedOrigins: string[],
+  allowLanCors: boolean
+): string | null {
+  return isAllowedOrigin(requestOrigin, allowedOrigins, allowLanCors) ? (requestOrigin ?? null) : null;
 }
 
 function makeResponse(
@@ -132,21 +161,25 @@ function getClientIp(event: APIGatewayProxyEventV2): string {
 }
 
 function toPublicToken(t: Token): PublicToken {
-  const { phone: _phone, ...pub } = t;
+  const { phone: _phone, alertDelivery: _alertDelivery, ...pub } = t;
   void _phone;
+  void _alertDelivery;
   return pub;
 }
 
-function toPublicQueue(q: {
-  queueId: string;
-  name: string;
-  status: QueueStatus;
-  nowServing: number;
-  serviceStart: string;
-  coldNight: boolean;
-  coldLowC: number | null;
-  places: WarmPlace[];
-}, tokens: readonly Token[]): PublicQueue {
+function toPublicQueue(
+  q: {
+    queueId: string;
+    name: string;
+    status: QueueStatus;
+    nowServing: number;
+    serviceStart: string;
+    coldNight: boolean;
+    coldLowC: number | null;
+    places: WarmPlace[];
+  },
+  tokens: readonly Token[]
+): PublicQueue {
   return {
     queueId: q.queueId,
     name: q.name,
@@ -168,13 +201,20 @@ function validateWarmPlaces(raw: unknown): WarmPlace[] | null {
     if (!item || typeof item !== 'object') return null;
     const rec = item as Record<string, unknown>;
     if (typeof rec.name !== 'string' || rec.name.trim().length === 0) return null;
-    if (typeof rec.walkingMinutes !== 'number' || !Number.isFinite(rec.walkingMinutes) || rec.walkingMinutes < 0) {
+    if (
+      typeof rec.walkingMinutes !== 'number' ||
+      !Number.isFinite(rec.walkingMinutes) ||
+      rec.walkingMinutes < 0
+    ) {
       return null;
     }
     out.push({
       name: rec.name.trim().slice(0, 80),
       walkingMinutes: Math.max(1, Math.round(rec.walkingMinutes)),
-      note: typeof rec.note === 'string' && rec.note.trim().length > 0 ? rec.note.trim().slice(0, 140) : undefined,
+      note:
+        typeof rec.note === 'string' && rec.note.trim().length > 0
+          ? rec.note.trim().slice(0, 140)
+          : undefined,
     });
   }
   return out;
@@ -182,6 +222,12 @@ function validateWarmPlaces(raw: unknown): WarmPlace[] | null {
 
 function parseLang(raw: unknown): Lang {
   return raw === 'hi' ? 'hi' : 'en';
+}
+
+function resolveAlertDelivery(t: Token): AlertDeliveryStatus {
+  if (t.alertDelivery && t.alertDelivery !== 'pending') return t.alertDelivery;
+  if (!t.phone) return 'no_phone';
+  return t.alertedAt ? 'sent' : 'pending';
 }
 
 async function dispatchAlertsBestEffort(
@@ -197,25 +243,29 @@ async function dispatchAlertsBestEffort(
     const claimed = await deps.store.claimTokenAlert(queueId, tok.number, nowIso);
     if (!claimed) continue;
     claimedIds.push(tok.tokenId);
-    if (tok.phone) {
-      const ahead = peopleAhead(allTokensAfter, tok.tokenId);
-      const link = `${deps.publicBaseUrl.replace(/\/$/, '')}/t/${tok.tokenId}`;
-      const smsBody = buildTurnNearSms({
-        lang: tok.lang,
+    if (!tok.phone) {
+      await deps.store.recordTokenAlertDelivery(queueId, tok.number, 'no_phone');
+      continue;
+    }
+    const ahead = peopleAhead(allTokensAfter, tok.tokenId);
+    const link = `${deps.publicBaseUrl.replace(/\/$/, '')}/t/${tok.tokenId}`;
+    const smsBody = buildTurnNearSms({
+      lang: tok.lang,
+      tokenNumber: tok.number,
+      place: placeName,
+      peopleAhead: ahead,
+      link,
+    });
+    try {
+      await deps.sms.send({ to: tok.phone, body: smsBody });
+      await deps.store.recordTokenAlertDelivery(queueId, tok.number, 'sent');
+    } catch (err) {
+      await deps.store.recordTokenAlertDelivery(queueId, tok.number, 'failed');
+      structuredLog('warn', 'sms_send_failed', {
+        queueId,
         tokenNumber: tok.number,
-        place: placeName,
-        peopleAhead: ahead,
-        link,
+        reason: err instanceof Error ? err.message : 'unknown',
       });
-      try {
-        await deps.sms.send({ to: tok.phone, body: smsBody });
-      } catch (err) {
-        structuredLog('warn', 'sms_send_failed', {
-          queueId,
-          tokenNumber: tok.number,
-          reason: err instanceof Error ? err.message : 'unknown',
-        });
-      }
     }
   }
   return claimedIds;
@@ -223,6 +273,7 @@ async function dispatchAlertsBestEffort(
 
 export function createAppHandler(deps: AppDeps) {
   const nowFn = deps.nowFn ?? (() => new Date());
+  const allowLanCors = Boolean(deps.allowLanCors);
 
   function requireOperator(event: APIGatewayProxyEventV2, queueId: string): boolean {
     const bearer = getBearerToken(event);
@@ -235,7 +286,7 @@ export function createAppHandler(deps: AppDeps) {
     const rawPath = event.rawPath || '/';
     const path = rawPath.length > 1 ? rawPath.replace(/\/+$/, '') : rawPath;
     const reqOrigin = getHeader(event, 'origin');
-    const corsOrigin = resolveCorsOrigin(reqOrigin, deps.allowedOrigins);
+    const corsOrigin = resolveCorsOrigin(reqOrigin, deps.allowedOrigins, allowLanCors);
 
     if (method === 'OPTIONS') {
       return makeResponse(204, null, corsOrigin);
@@ -247,6 +298,7 @@ export function createAppHandler(deps: AppDeps) {
         {
           ok: true,
           service: 'baari-api',
+          smsEnabled: process.env.SMS_ENABLED === 'true',
           config: {
             alertWindow: CONFIG.ALERT_WINDOW,
             defaultSecondsPerToken: CONFIG.DEFAULT_SECONDS_PER_TOKEN,
@@ -292,7 +344,12 @@ export function createAppHandler(deps: AppDeps) {
         const lon = typeof body.lon === 'number' && Number.isFinite(body.lon) ? body.lon : undefined;
         const places = validateWarmPlaces(body.places);
         if (places === null) {
-          return errResp(400, 'BAD_PLACES', 'Warm places must be an array of up to 5 items with name and walkingMinutes.', corsOrigin);
+          return errResp(
+            400,
+            'BAD_PLACES',
+            'Warm places must be an array of up to 5 items with name and walkingMinutes.',
+            corsOrigin
+          );
         }
 
         const now = nowFn();
@@ -321,7 +378,10 @@ export function createAppHandler(deps: AppDeps) {
 
         await deps.store.createQueue(queue);
         const operatorToken = issueOperatorToken(queueId, deps.signingSecret, now.getTime());
-        structuredLog('info', 'queue_created', { queueId, hasLocation: lat !== undefined && lon !== undefined });
+        structuredLog('info', 'queue_created', {
+          queueId,
+          hasLocation: lat !== undefined && lon !== undefined,
+        });
 
         return makeResponse(
           201,
@@ -401,6 +461,37 @@ export function createAppHandler(deps: AppDeps) {
           return makeResponse(200, pub, corsOrigin);
         }
 
+        // 3b. GET /queues/{id}/tokens (OPERATOR-ONLY: includes phone & alertDelivery for Contact & Alerts)
+        if (method === 'GET' && sub === '/tokens') {
+          if (!requireOperator(event, queueId)) {
+            return errResp(401, 'UNAUTHORIZED', 'Valid operator token required.', corsOrigin);
+          }
+          const q = await deps.store.getQueue(queueId);
+          if (!q) return errResp(404, 'NOT_FOUND', 'Queue not found.', corsOrigin);
+          const tokens = await deps.store.listQueueTokens(queueId);
+          const rows: OperatorTokenRow[] = tokens.map((t) => ({
+            tokenId: t.tokenId,
+            number: t.number,
+            name: t.name,
+            phone: t.phone,
+            status: t.status,
+            recalled: t.recalled,
+            issuedBy: t.issuedBy,
+            lang: t.lang,
+            joinedAt: t.joinedAt,
+            calledAt: t.calledAt,
+            servedAt: t.servedAt,
+            alertedAt: t.alertedAt,
+            alertDelivery: resolveAlertDelivery(t),
+          }));
+          const payload: OperatorTokensResponse = {
+            queueId: q.queueId,
+            placeName: q.name,
+            tokens: rows,
+          };
+          return makeResponse(200, payload, corsOrigin);
+        }
+
         // 4. POST /queues/{id}/tokens (join by QR, requires joinKey in body)
         if (method === 'POST' && sub === '/tokens') {
           const body = parseJsonBody(event);
@@ -447,9 +538,10 @@ export function createAppHandler(deps: AppDeps) {
           }
 
           const now = nowFn();
-          const name = typeof body.name === 'string' && body.name.trim().length > 0
-            ? body.name.trim().slice(0, 60)
-            : undefined;
+          const name =
+            typeof body.name === 'string' && body.name.trim().length > 0
+              ? body.name.trim().slice(0, 60)
+              : undefined;
           const result = await deps.store.issueTokenAtomic({
             queueId,
             tokenId: generateTokenId(),
@@ -460,7 +552,11 @@ export function createAppHandler(deps: AppDeps) {
             joinedAt: now.toISOString(),
             ttl: ttlFromNow(now),
           });
-          structuredLog('info', 'token_joined', { queueId, number: result.token.number, alreadyJoined: result.alreadyJoined });
+          structuredLog('info', 'token_joined', {
+            queueId,
+            number: result.token.number,
+            alreadyJoined: result.alreadyJoined,
+          });
 
           return makeResponse(
             result.alreadyJoined ? 200 : 201,
@@ -491,9 +587,10 @@ export function createAppHandler(deps: AppDeps) {
           }
 
           const now = nowFn();
-          const name = typeof body.name === 'string' && body.name.trim().length > 0
-            ? body.name.trim().slice(0, 60)
-            : undefined;
+          const name =
+            typeof body.name === 'string' && body.name.trim().length > 0
+              ? body.name.trim().slice(0, 60)
+              : undefined;
           const result = await deps.store.issueTokenAtomic({
             queueId,
             tokenId: generateTokenId(),
@@ -797,6 +894,7 @@ export function createAppHandler(deps: AppDeps) {
           displayState,
           recalled: tok.recalled,
           name: tok.name,
+          hasPhone: Boolean(tok.phone),
           nowServing: q.nowServing,
           peopleAhead: ahead,
           estimatedAt: est.estimatedAt,
@@ -846,6 +944,7 @@ function buildDefaultDeps(): AppDeps {
     weather: createOpenMeteoWeatherClient(),
     signingSecret: process.env.SIGNING_SECRET || 'local-dev-signing-secret-change-in-prod',
     allowedOrigins: envOrigins.length > 0 ? [...DEFAULT_ORIGINS, ...envOrigins] : DEFAULT_ORIGINS,
+    allowLanCors: process.env.ALLOW_LAN_CORS === 'true',
     publicBaseUrl: process.env.PUBLIC_BASE_URL || 'http://localhost:5173',
     rateLimiter: createInMemoryRateLimiter(),
   };

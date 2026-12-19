@@ -1,6 +1,6 @@
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 
-export type ButtonVariant = 'primary' | 'secondary' | 'danger';
+export type ButtonVariant = 'primary' | 'secondary' | 'danger' | 'ghost';
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
@@ -11,11 +11,13 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 
 const variantClasses: Record<ButtonVariant, string> = {
   primary:
-    'bg-accent text-accent-ink border border-transparent hover:bg-accent-hover shadow-sm',
+    'bg-accent text-accent-ink border border-transparent hover:bg-accent-hover shadow-xs',
   secondary:
-    'bg-surface text-text border border-border hover:bg-surface-sunken',
+    'bg-surface text-text border border-border-strong hover:bg-surface-sunken',
   danger:
-    'bg-danger text-danger-ink border border-transparent hover:bg-danger-hover shadow-sm',
+    'bg-danger text-danger-ink border border-transparent hover:bg-danger-hover shadow-xs',
+  ghost:
+    'bg-transparent text-text border border-transparent hover:bg-surface-sunken',
 };
 
 export function Button({
@@ -36,7 +38,7 @@ export function Button({
       disabled={isDisabled}
       aria-busy={loading || undefined}
       className={[
-        'inline-flex min-h-[56px] items-center justify-center gap-2 rounded-[var(--radius-md)] px-5 py-3 text-base font-semibold leading-tight transition-transform duration-100 select-none',
+        'inline-flex min-h-[56px] items-center justify-center gap-2 rounded-[var(--radius-md)] px-5 py-3 text-[15px] font-semibold leading-tight transition-all duration-120 select-none',
         'active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-55 disabled:active:scale-100',
         variantClasses[variant],
         fullWidth ? 'w-full' : '',

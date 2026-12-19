@@ -1,9 +1,11 @@
-import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { isMockMode } from './api/client';
 import { useTheme } from './theme/useTheme';
+import { getTokenQueueOrigin } from './utils/storage';
 
 const HomePage = lazy(() => import('./pages/HomePage'));
 const NewQueuePage = lazy(() => import('./pages/NewQueuePage'));
+const QueueHubPage = lazy(() => import('./pages/QueueHubPage'));
 const JoinPage = lazy(() => import('./pages/JoinPage'));
 const TokenPage = lazy(() => import('./pages/TokenPage'));
 const OperatorPage = lazy(() => import('./pages/OperatorPage'));
@@ -41,23 +43,55 @@ export function App() {
   const { theme, toggleTheme } = useTheme();
   const [loc, setLoc] = useState<LocationState>(readLocation);
   const [refreshSignal, setRefreshSignal] = useState(0);
+  const navStackRef = useRef<string[]>([readLocation().pathname]);
 
   useEffect(() => {
-    const onPopState = () => setLoc(readLocation());
+    const onPopState = () => {
+      const next = readLocation();
+      if (navStackRef.current.length > 1) {
+        navStackRef.current.pop();
+      } else {
+        navStackRef.current = [next.pathname];
+      }
+      setLoc(next);
+    };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  const navigate = useCallback((next: string) => {
+  const navigate = useCallback((next: string, options?: { replace?: boolean }) => {
     const url = new URL(next, window.location.origin);
     const full = `${url.pathname}${url.search}`;
     const current = `${window.location.pathname}${window.location.search}`;
     if (full !== current) {
-      window.history.pushState(null, '', full);
+      if (options?.replace) {
+        window.history.replaceState({ baariInternal: true }, '', full);
+        navStackRef.current = [
+          ...navStackRef.current.slice(0, Math.max(0, navStackRef.current.length - 1)),
+          url.pathname,
+        ];
+      } else {
+        window.history.pushState({ baariInternal: true }, '', full);
+        navStackRef.current.push(url.pathname);
+      }
       setLoc({ pathname: url.pathname, search: url.search });
       window.scrollTo({ top: 0 });
     }
   }, []);
+
+  const goBack = useCallback(
+    (fallbackPath: string) => {
+      const fallbackPathname = new URL(fallbackPath, window.location.origin).pathname;
+      const stack = navStackRef.current;
+      const prevPathname = stack.length >= 2 ? stack[stack.length - 2] : null;
+      if (prevPathname === fallbackPathname) {
+        window.history.back();
+        return;
+      }
+      navigate(fallbackPath, { replace: true });
+    },
+    [navigate]
+  );
 
   const params = new URLSearchParams(loc.search);
   const showScenario = isMockMode() && params.get('demo') === '1';
@@ -67,6 +101,7 @@ export function App() {
   let activeQueueId = 'DEMO26';
   let activeTokenId = 'demoTok047';
 
+  const hubMatch = /^\/q\/([^/]+)\/?$/.exec(path);
   const joinMatch = /^\/q\/([^/]+)\/join\/?$/.exec(path);
   const opMatch = /^\/q\/([^/]+)\/operator\/?$/.exec(path);
   const posterMatch = /^\/q\/([^/]+)\/poster\/?$/.exec(path);
@@ -76,7 +111,14 @@ export function App() {
   if (path === '/') {
     view = <HomePage theme={theme} onToggleTheme={toggleTheme} onNavigate={navigate} />;
   } else if (path === '/new') {
-    view = <NewQueuePage theme={theme} onToggleTheme={toggleTheme} onNavigate={navigate} />;
+    view = (
+      <NewQueuePage
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onNavigate={navigate}
+        onBack={() => goBack('/')}
+      />
+    );
   } else if (joinMatch && joinMatch[1]) {
     activeQueueId = decodeURIComponent(joinMatch[1]);
     view = (
@@ -86,16 +128,19 @@ export function App() {
         theme={theme}
         onToggleTheme={toggleTheme}
         onNavigate={navigate}
+        onBack={() => goBack('/')}
       />
     );
   } else if (tokenMatch && tokenMatch[1]) {
     activeTokenId = decodeURIComponent(tokenMatch[1]);
+    const origin = getTokenQueueOrigin(activeTokenId);
     view = (
       <TokenPage
         tokenId={activeTokenId}
         theme={theme}
         onToggleTheme={toggleTheme}
         onNavigate={navigate}
+        onBack={() => goBack(origin?.joinPath ?? '/')}
         refreshSignal={refreshSignal}
       />
     );
@@ -107,6 +152,7 @@ export function App() {
         theme={theme}
         onToggleTheme={toggleTheme}
         onNavigate={navigate}
+        onBack={() => goBack(`/q/${encodeURIComponent(activeQueueId)}`)}
       />
     );
   } else if (posterMatch && posterMatch[1]) {
@@ -117,11 +163,28 @@ export function App() {
         theme={theme}
         onToggleTheme={toggleTheme}
         onNavigate={navigate}
+        onBack={() => goBack(`/q/${encodeURIComponent(activeQueueId)}`)}
       />
     );
   } else if (boardMatch && boardMatch[1]) {
     activeQueueId = decodeURIComponent(boardMatch[1]);
-    view = <BoardPage queueId={activeQueueId} />;
+    view = (
+      <BoardPage
+        queueId={activeQueueId}
+        onBack={() => goBack(`/q/${encodeURIComponent(activeQueueId)}`)}
+      />
+    );
+  } else if (hubMatch && hubMatch[1]) {
+    activeQueueId = decodeURIComponent(hubMatch[1]);
+    view = (
+      <QueueHubPage
+        queueId={activeQueueId}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onNavigate={navigate}
+        onBack={() => goBack('/')}
+      />
+    );
   } else if (path === '/__kit') {
     view = <KitPage theme={theme} onToggleTheme={toggleTheme} />;
   } else {

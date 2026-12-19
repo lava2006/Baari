@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 const MOCK_DB_KEY = 'baari:mock-db-v2';
-const IS_REAL = process.env.VITE_API_MODE === 'real';
+const IS_REAL = process.env.VITE_API_MODE !== 'mock';
 
 test('full queue lifecycle across operator and two families', async ({ browser }) => {
   const opCtx = await browser.newContext({ viewport: { width: 360, height: 800 } });
@@ -14,11 +14,11 @@ test('full queue lifecycle across operator and two families', async ({ browser }
 
   // 1. Operator creates queue at /new
   await opPage.goto('/new');
-  await expect(opPage.getByRole('heading', { name: 'Start a queue' })).toBeVisible();
+  await expect(opPage.getByRole('heading', { name: 'Create a queue' })).toBeVisible();
   await opPage.getByLabel('Place name').fill('City Hospital Gate 1');
   await opPage.getByLabel('4-digit PIN').fill('4321');
   await opPage.getByRole('button', { name: 'Create queue' }).click();
-  await expect(opPage.getByRole('heading', { name: 'Your queue is ready' })).toBeVisible();
+  await expect(opPage.getByRole('heading', { name: 'Queue created' })).toBeVisible();
 
   // 2. Open poster
   await opPage.getByRole('button', { name: 'Open gate poster' }).click();
@@ -35,19 +35,26 @@ test('full queue lifecycle across operator and two families', async ({ browser }
   expect(joinKey).toBeTruthy();
   const joinUrl = `/q/${queueId}/join?k=${joinKey}`;
 
-  // In mock mode, separate browser contexts share the simulated DB via localStorage.
-  // In real mode, all three browser contexts talk directly to the live HTTP backend!
   if (!IS_REAL) {
     const mockDb = await opPage.evaluate((k) => localStorage.getItem(k), MOCK_DB_KEY);
     await fam1Page.goto('/');
-    await fam1Page.evaluate(([k, raw]) => { if (raw) localStorage.setItem(k, raw); }, [MOCK_DB_KEY, mockDb] as const);
+    await fam1Page.evaluate(
+      ([k, raw]) => {
+        if (raw) localStorage.setItem(k, raw);
+      },
+      [MOCK_DB_KEY, mockDb] as const
+    );
   }
 
-  // 3. Family 1 joins -> gets token #1
+  // 3. Family 1 joins with phone number -> gets token #1
   await fam1Page.goto(joinUrl);
+  await fam1Page.getByRole('button', { name: /Add optional name or phone/i }).click();
+  await fam1Page.getByLabel('First name (optional)').fill('Meera');
+  await fam1Page.getByLabel('Mobile number (optional)').fill('9876500001');
   await fam1Page.getByRole('button', { name: 'Take a number' }).click();
   await expect(fam1Page).toHaveURL(/\/t\//);
   await expect(fam1Page.getByText('Waiting', { exact: true })).toBeVisible();
+  await expect(fam1Page.getByRole('button', { name: 'Allow alerts' })).toBeVisible();
 
   // Reopening join redirects back to same token (device idempotency)
   const fam1Url = fam1Page.url();
@@ -57,23 +64,43 @@ test('full queue lifecycle across operator and two families', async ({ browser }
   if (!IS_REAL) {
     const afterFam1 = await fam1Page.evaluate((k) => localStorage.getItem(k), MOCK_DB_KEY);
     await fam2Page.goto('/');
-    await fam2Page.evaluate(([k, raw]) => { if (raw) localStorage.setItem(k, raw); }, [MOCK_DB_KEY, afterFam1] as const);
+    await fam2Page.evaluate(
+      ([k, raw]) => {
+        if (raw) localStorage.setItem(k, raw);
+      },
+      [MOCK_DB_KEY, afterFam1] as const
+    );
   }
 
-  // 4. Family 2 joins -> gets token #2
+  // 4. Family 2 joins without phone -> sees kindly keep-page-open message
   await fam2Page.goto(joinUrl);
   await fam2Page.getByRole('button', { name: 'Take a number' }).click();
   await expect(fam2Page).toHaveURL(/\/t\//);
+  await expect(fam2Page.getByText(/No phone number added/i)).toBeVisible();
 
   if (!IS_REAL) {
     const afterFam2 = await fam2Page.evaluate((k) => localStorage.getItem(k), MOCK_DB_KEY);
-    await opPage.evaluate(([k, raw]) => { if (raw) localStorage.setItem(k, raw); }, [MOCK_DB_KEY, afterFam2] as const);
+    await opPage.evaluate(
+      ([k, raw]) => {
+        if (raw) localStorage.setItem(k, raw);
+      },
+      [MOCK_DB_KEY, afterFam2] as const
+    );
   }
 
-  // 5. Operator starts serving -> calls #1, then Not here (#1 missed, #2 called), Recall #1, Pause, Close
+  // 5. Operator starts serving -> verifies Contact links (tel, sms, WhatsApp) on #1 -> Not here -> Recall -> Pause -> Close
   await opPage.goto(`/q/${queueId}/operator`);
   await opPage.getByRole('button', { name: /Start serving/i }).click();
-  await expect(opPage.getByText('Your turn', { exact: true })).toBeVisible();
+  await expect(opPage.getByText('Your turn', { exact: true }).first()).toBeVisible();
+
+  // Verify real contact links on the currently called token (#1)
+  await expect(opPage.locator('a[href="tel:+919876500001"]').first()).toBeVisible();
+  await expect(opPage.locator('a[href^="sms:+919876500001?body="]').first()).toBeVisible();
+  await expect(opPage.locator('a[href^="https://wa.me/919876500001?text="]').first()).toBeVisible();
+
+  // Alerts tab shows triggered alert for #2 (no phone)
+  await opPage.getByRole('button', { name: /Alerts \(/i }).click();
+  await expect(opPage.getByText('No phone').first()).toBeVisible();
 
   await opPage.getByRole('button', { name: /Not here/i }).click();
   await opPage.getByRole('button', { name: /Recall/i }).click();
@@ -81,9 +108,9 @@ test('full queue lifecycle across operator and two families', async ({ browser }
   await opPage.getByRole('button', { name: /Pause/i }).click();
   await expect(opPage.getByText('Paused', { exact: true })).toBeVisible();
 
-  await opPage.getByRole('button', { name: 'Close', exact: true }).click();
+  await opPage.getByRole('button', { name: 'Close queue' }).click();
   await opPage.getByRole('button', { name: /Yes, close queue/i }).click();
-  await expect(opPage.getByText('Closed', { exact: true })).toBeVisible();
+  await expect(opPage.getByText('Closed', { exact: true }).first()).toBeVisible();
 
   await opCtx.close();
   await fam1Ctx.close();

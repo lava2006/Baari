@@ -11,9 +11,10 @@ interface NewQueuePageProps {
   theme: Theme;
   onToggleTheme: () => void;
   onNavigate: (path: string) => void;
+  onBack: () => void;
 }
 
-export default function NewQueuePage({ theme, onToggleTheme, onNavigate }: NewQueuePageProps) {
+export default function NewQueuePage({ theme, onToggleTheme, onNavigate, onBack }: NewQueuePageProps) {
   const { t } = useT();
   const [name, setName] = useState('');
   const [serviceStart, setServiceStart] = useState('07:00');
@@ -100,15 +101,31 @@ export default function NewQueuePage({ theme, onToggleTheme, onNavigate }: NewQu
 
   if (created) {
     return (
-      <Screen theme={theme} onToggleTheme={onToggleTheme} title={t('new.doneTitle')}>
+      <Screen
+        theme={theme}
+        onToggleTheme={onToggleTheme}
+        headerTitle={t('new.doneTitle')}
+        title={t('new.doneTitle')}
+        onBack={() => onNavigate('/')}
+        maxWidthClass="max-w-xl"
+      >
         <p className="text-base text-text-muted">{t('new.doneBody')}</p>
-        <Card className="space-y-1.5">
+        <Card className="space-y-1">
           <p className="text-lg font-bold text-text">{created.queue.name}</p>
-          <p className="text-xs font-semibold text-text-muted">ID: {created.queueId}</p>
+          <p className="text-xs font-semibold text-text-muted tabular-nums">
+            Queue ID: {created.queueId}
+          </p>
         </Card>
         <div className="flex flex-col gap-3">
           <Button
             variant="primary"
+            fullWidth
+            onClick={() => onNavigate(`/q/${created.queueId}`)}
+          >
+            {t('new.openHub')}
+          </Button>
+          <Button
+            variant="secondary"
             fullWidth
             onClick={() => onNavigate(`/q/${created.queueId}/poster`)}
           >
@@ -121,20 +138,21 @@ export default function NewQueuePage({ theme, onToggleTheme, onNavigate }: NewQu
           >
             {t('new.openOperator')}
           </Button>
-          <Button
-            variant="secondary"
-            fullWidth
-            onClick={() => onNavigate(`/q/${created.queueId}/board`)}
-          >
-            {t('new.openBoard')}
-          </Button>
         </div>
       </Screen>
     );
   }
 
   return (
-    <Screen theme={theme} onToggleTheme={onToggleTheme} title={t('new.title')}>
+    <Screen
+      theme={theme}
+      onToggleTheme={onToggleTheme}
+      headerTitle={t('new.title')}
+      breadcrumb={t('app.name')}
+      title={t('new.title')}
+      onBack={onBack}
+      maxWidthClass="max-w-xl"
+    >
       <p className="text-base text-text-muted">{t('new.subtitle')}</p>
       {submitError ? <Banner tone="error">{submitError}</Banner> : null}
       <form onSubmit={handleSubmit} className="space-y-4" noValidate>
@@ -148,31 +166,33 @@ export default function NewQueuePage({ theme, onToggleTheme, onNavigate }: NewQu
             onChange={(e) => setName((e.target as HTMLInputElement).value)}
             required
           />
-          <Field
-            label={t('new.startTimeLabel')}
-            type="time"
-            value={serviceStart}
-            onInput={(e) => setServiceStart((e.target as HTMLInputElement).value)}
-            onChange={(e) => setServiceStart((e.target as HTMLInputElement).value)}
-            required
-          />
-          <Field
-            label={t('new.pinLabel')}
-            placeholder={t('new.pinPlaceholder')}
-            hint={t('new.pinHint')}
-            type="password"
-            inputMode="numeric"
-            maxLength={4}
-            value={pin}
-            error={errors.pin}
-            onInput={(e) =>
-              setPin((e.target as HTMLInputElement).value.replace(/\D/g, '').slice(0, 4))
-            }
-            onChange={(e) =>
-              setPin((e.target as HTMLInputElement).value.replace(/\D/g, '').slice(0, 4))
-            }
-            required
-          />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field
+              label={t('new.startTimeLabel')}
+              type="time"
+              value={serviceStart}
+              onInput={(e) => setServiceStart((e.target as HTMLInputElement).value)}
+              onChange={(e) => setServiceStart((e.target as HTMLInputElement).value)}
+              required
+            />
+            <Field
+              label={t('new.pinLabel')}
+              placeholder={t('new.pinPlaceholder')}
+              hint={t('new.pinHint')}
+              type="password"
+              inputMode="numeric"
+              maxLength={4}
+              value={pin}
+              error={errors.pin}
+              onInput={(e) =>
+                setPin((e.target as HTMLInputElement).value.replace(/\D/g, '').slice(0, 4))
+              }
+              onChange={(e) =>
+                setPin((e.target as HTMLInputElement).value.replace(/\D/g, '').slice(0, 4))
+              }
+              required
+            />
+          </div>
         </Card>
 
         <Card className="space-y-3">
