@@ -214,6 +214,16 @@ describe('estimate & secondsPerToken', () => {
     });
     expect(stale.unavailableReason).toBe('stale');
     expect(stale.estimatedLabel).toBeNull();
+
+    // Also stale if a token was called >= 15 min ago and none served yet
+    const staleCalled = computeEstimate({
+      queueStatus: 'serving',
+      serviceStart: '2026-12-20T01:30:00.000Z',
+      peopleAhead: 5,
+      tokens: [makeToken(1, { status: 'called', calledAt: '2026-12-20T01:40:00.000Z' })],
+      now,
+    });
+    expect(staleCalled.unavailableReason).toBe('stale');
   });
 });
 
@@ -299,5 +309,75 @@ describe('callNext / startServing / missed / recall', () => {
     const r6 = markMissedAndCallNext(r5.queue, r5.tokens, new Date(t.getTime() + 240_000));
     expect(r6.queueEmpty).toBe(true);
     expect(r6.tokens.find((x) => x.number === 3)?.status).toBe('missed');
+  });
+
+  it('property-style: random op sequences never duplicate or lose tokens and double-empty calls are no-ops', () => {
+    let seed = 4219;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 0x100000000;
+    };
+
+    for (let trial = 0; trial < 20; trial += 1) {
+      let q = makeQueue({ status: 'open', nextNumber: 1, nowServing: 0, version: 1 });
+      let toks: Token[] = [];
+      const issued = new Set<number>();
+      let nowMs = Date.parse('2026-12-20T01:30:00.000Z');
+
+      for (let step = 0; step < 60; step += 1) {
+        nowMs += 30_000;
+        const r = rand();
+        if (r < 0.45) {
+          // Issue new token
+          const num = q.nextNumber;
+          expect(issued.has(num)).toBe(false);
+          issued.add(num);
+          q = { ...q, nextNumber: num + 1, version: q.version + 1 };
+          toks = [...toks, makeToken(num, { joinedAt: new Date(nowMs).toISOString() })];
+        } else if (r < 0.72) {
+          const out = q.status === 'open' ? startServing(q, toks, new Date(nowMs)) : callNext(q, toks, new Date(nowMs));
+          q = out.queue;
+          toks = out.tokens;
+        } else if (r < 0.86) {
+          const out = markMissedAndCallNext(q, toks, new Date(nowMs));
+          q = out.queue;
+          toks = out.tokens;
+        } else {
+          const missed = toks.filter((x) => x.status === 'missed');
+          if (missed.length > 0) {
+            const pick = missed[Math.floor(rand() * missed.length)];
+            if (pick) {
+              const out = recallToken(q, toks, pick.number);
+              q = out.queue;
+              toks = out.tokens;
+            }
+          }
+        }
+
+        // Invariants: unique numbers, at most one token is `called`, alerts never fire when not serving
+        const nums = toks.map((x) => x.number);
+        expect(new Set(nums).size).toBe(nums.length);
+        expect(toks.filter((x) => x.status === 'called').length).toBeLessThanOrEqual(1);
+        if (q.status === 'open') {
+          expect(toks.every((x) => x.alertedAt === null)).toBe(true);
+        }
+      }
+
+      // Drain remaining tokens and verify double callNext on empty is a strict no-op
+      for (let i = 0; i < 80; i += 1) {
+        const out = callNext(q, toks, new Date(nowMs + i * 1000));
+        q = out.queue;
+        toks = out.tokens;
+        if (out.queueEmpty) {
+          const beforeVersion = q.version;
+          const beforeServing = q.nowServing;
+          const again = callNext(q, toks, new Date(nowMs + (i + 1) * 1000));
+          expect(again.queueEmpty).toBe(true);
+          expect(again.queue.version).toBe(beforeVersion);
+          expect(again.queue.nowServing).toBe(beforeServing);
+          break;
+        }
+      }
+    }
   });
 });

@@ -1,7 +1,7 @@
 import { build } from 'esbuild';
 
 await build({
-  entryPoints: ['src/handler.ts', 'src/scheduler.ts'],
+  entryPoints: ['src/handler.ts', 'src/scheduler.ts', 'src/localServer.ts'],
   outdir: 'dist',
   bundle: true,
   platform: 'node',
@@ -12,4 +12,4 @@ await build({
   external: ['@aws-sdk/*'],
 });
 
-console.log('API build complete: dist/handler.js, dist/scheduler.js');
+console.log('API build complete: dist/handler.js, dist/scheduler.js, dist/localServer.js');

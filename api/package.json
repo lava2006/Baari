@@ -9,7 +9,7 @@
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "test:watch": "vitest",
-    "dev": "node --watch --experimental-strip-types src/handler.ts"
+    "dev": "node build.mjs && node dist/localServer.js"
   },
   "devDependencies": {
     "@types/aws-lambda": "^8.10.148",
