@@ -8,7 +8,7 @@ interface NotFoundProps {
   onNavigate: (path: string) => void;
 }
 
-export function NotFound({ theme, onToggleTheme, onNavigate }: NotFoundProps) {
+export default function NotFound({ theme, onToggleTheme, onNavigate }: NotFoundProps) {
   const { t } = useT();
 
   return (

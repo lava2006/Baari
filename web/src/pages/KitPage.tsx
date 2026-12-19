@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   Banner,
   BigNumber,
+  BilingualLine,
   Button,
   Card,
   Field,
@@ -94,6 +95,12 @@ export default function KitPage({ theme, onToggleTheme }: KitPageProps) {
           </div>
           <p className="text-sm font-medium text-text-muted">{t('kit.card.meta')}</p>
           <p className="text-base text-text">{t('kit.card.body')}</p>
+        </Card>
+        <Card className="space-y-2">
+          <BilingualLine
+            en="Hold your place in line without standing in it."
+            hi="लाइन में खड़े हुए बिना अपनी जगह पक्की करें।"
+          />
         </Card>
       </section>
 

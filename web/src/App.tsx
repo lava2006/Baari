@@ -1,14 +1,27 @@
 import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
-import { Card, Screen, Skeleton } from './components';
-import { HomeStub } from './pages/HomeStub';
-import { NotFound } from './pages/NotFound';
 import { useTheme } from './theme/useTheme';
 
+const HomeStub = lazy(() => import('./pages/HomeStub'));
 const KitPage = lazy(() => import('./pages/KitPage'));
+const NotFound = lazy(() => import('./pages/NotFound'));
 
 function readPath(): string {
   if (typeof window === 'undefined') return '/';
   return window.location.pathname || '/';
+}
+
+function RouteFallback() {
+  return (
+    <div
+      className="flex min-h-[100svh] flex-col gap-4 bg-bg p-4"
+      aria-busy="true"
+      aria-label="Loading"
+    >
+      <div className="baari-skeleton h-12 w-full rounded-[var(--radius-md)]" />
+      <div className="baari-skeleton h-40 w-full rounded-[var(--radius-lg)]" />
+      <div className="baari-skeleton mt-auto h-14 w-full rounded-[var(--radius-md)]" />
+    </div>
+  );
 }
 
 export function App() {
@@ -29,29 +42,16 @@ export function App() {
     }
   }, []);
 
+  let view;
   if (path === '/__kit') {
-    return (
-      <Suspense
-        fallback={
-          <Screen theme={theme} onToggleTheme={toggleTheme}>
-            <Card className="space-y-4">
-              <Skeleton className="h-6 w-1/2" />
-              <Skeleton className="h-24 w-full" />
-              <Skeleton className="h-14 w-full" />
-            </Card>
-          </Screen>
-        }
-      >
-        <KitPage theme={theme} onToggleTheme={toggleTheme} />
-      </Suspense>
-    );
+    view = <KitPage theme={theme} onToggleTheme={toggleTheme} />;
+  } else if (path === '/') {
+    view = <HomeStub theme={theme} onToggleTheme={toggleTheme} onNavigate={navigate} />;
+  } else {
+    view = <NotFound theme={theme} onToggleTheme={toggleTheme} onNavigate={navigate} />;
   }
 
-  if (path === '/') {
-    return <HomeStub theme={theme} onToggleTheme={toggleTheme} onNavigate={navigate} />;
-  }
-
-  return <NotFound theme={theme} onToggleTheme={toggleTheme} onNavigate={navigate} />;
+  return <Suspense fallback={<RouteFallback />}>{view}</Suspense>;
 }
 
 export default App;

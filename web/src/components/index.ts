@@ -19,3 +19,5 @@ export { Field } from './Field';
 export type { FieldProps } from './Field';
 export { Screen } from './Screen';
 export type { ScreenProps } from './Screen';
+export { BilingualLine } from './BilingualLine';
+export type { BilingualLineProps } from './BilingualLine';

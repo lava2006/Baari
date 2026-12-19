@@ -8,7 +8,7 @@ interface HomeStubProps {
   onNavigate: (path: string) => void;
 }
 
-export function HomeStub({ theme, onToggleTheme, onNavigate }: HomeStubProps) {
+export default function HomeStub({ theme, onToggleTheme, onNavigate }: HomeStubProps) {
   const { t } = useT();
 
   return (

@@ -9,11 +9,25 @@ import {
 } from 'react';
 import type { ReactNode } from 'react';
 import type { Lang } from '@shared/types';
-import { dict, type I18nKey } from './dict';
+import { en, type Dictionary, type I18nKey } from './en';
 
 const LANG_STORAGE_KEY = 'baari:lang';
 
-function detectInitialLang(): Lang {
+let cachedHi: Dictionary | null = null;
+let pendingHi: Promise<Dictionary> | null = null;
+
+export function loadHiDictionary(): Promise<Dictionary> {
+  if (cachedHi) return Promise.resolve(cachedHi);
+  if (!pendingHi) {
+    pendingHi = import('./hi').then((mod) => {
+      cachedHi = mod.hi;
+      return mod.hi;
+    });
+  }
+  return pendingHi;
+}
+
+export function detectInitialLang(): Lang {
   if (typeof window !== 'undefined') {
     try {
       const saved = window.localStorage.getItem(LANG_STORAGE_KEY);
@@ -39,6 +53,7 @@ const I18nContext = createContext<I18nContextValue | null>(null);
 
 export function I18nProvider({ children }: { children: ReactNode }) {
   const [lang, setLangState] = useState<Lang>(detectInitialLang);
+  const [hiDict, setHiDict] = useState<Dictionary | null>(cachedHi);
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
@@ -46,20 +61,46 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     }
   }, [lang]);
 
+  useEffect(() => {
+    if (lang === 'hi' && !hiDict) {
+      let active = true;
+      void loadHiDictionary().then((loaded) => {
+        if (active) setHiDict(loaded);
+      });
+      return () => {
+        active = false;
+      };
+    }
+    return undefined;
+  }, [lang, hiDict]);
+
   const setLang = useCallback((next: Lang) => {
-    setLangState(next);
     try {
       window.localStorage.setItem(LANG_STORAGE_KEY, next);
     } catch {
       /* ignore storage errors */
     }
+    if (next === 'hi' && !cachedHi) {
+      void loadHiDictionary().then((loaded) => {
+        setHiDict(loaded);
+        setLangState('hi');
+      });
+      return;
+    }
+    setLangState(next);
   }, []);
 
   const toggleLang = useCallback(() => {
     setLang(lang === 'en' ? 'hi' : 'en');
   }, [lang, setLang]);
 
-  const t = useCallback((key: I18nKey): string => dict[lang][key], [lang]);
+  const t = useCallback(
+    (key: I18nKey): string => {
+      if (lang === 'hi' && hiDict) return hiDict[key];
+      return en[key];
+    },
+    [lang, hiDict]
+  );
 
   const value = useMemo(
     () => ({ lang, setLang, toggleLang, t }),

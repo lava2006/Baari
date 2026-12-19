@@ -36,19 +36,21 @@ export function Screen({
       <header className="sticky top-0 z-20 border-b border-border/80 bg-bg/95 backdrop-blur-sm">
         <div
           className={[
-            'mx-auto flex w-full items-center justify-between gap-2 px-4 py-2.5',
+            'mx-auto flex w-full items-center justify-between gap-2 px-3 py-2',
             maxWidthClass,
           ].join(' ')}
         >
           <a
             href="/"
-            className="inline-flex min-h-[48px] items-center gap-2.5 rounded-[var(--radius-sm)] pr-2 text-text no-underline"
+            className="inline-flex min-h-[48px] shrink-0 items-center gap-2 rounded-[var(--radius-sm)] pr-1 text-text no-underline"
           >
-            <LanternMarkIcon />
-            <span className="text-lg font-bold tracking-tight">{title ?? t('app.name')}</span>
+            <LanternMarkIcon width={26} height={26} />
+            <span className="text-base font-bold tracking-tight whitespace-nowrap">
+              {t('app.name')}
+            </span>
           </a>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5">
             <LanguageToggle />
             <ThemeToggle theme={theme} onToggle={onToggleTheme} />
           </div>
@@ -59,6 +61,11 @@ export function Screen({
         id="main-content"
         className={['mx-auto flex w-full flex-1 flex-col gap-5 px-4 py-6', maxWidthClass].join(' ')}
       >
+        {title ? (
+          <h1 className="text-2xl font-extrabold tracking-tight text-text leading-tight">
+            {title}
+          </h1>
+        ) : null}
         {children}
       </main>
 

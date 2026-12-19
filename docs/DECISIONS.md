@@ -29,5 +29,12 @@
 - **Decision**: Expose `/__kit` in `web` to showcase every base design system component across `en` + `hi` and light + dark at 360px. It is lazy-loaded so it adds zero bytes to the patient join/token routes.
 
 ## 6. Default Locale & Theme Persistence
-- **Language**: Defaults from `navigator.language` (`hi` if it starts with `hi`, otherwise `en`), saved to `localStorage` under `baari:lang`, and synced to `<html lang="...">`.
+- **Language**: English is first-class and the default. Switch to Hindi only if the user explicitly selects it or `navigator.language` starts with `hi`. Saved under `baari:lang` and synced to `<html lang="...">`.
+- **Language Toggle**: Always shows both autonyms unambiguously (`English | हिन्दी`), each in its own script, with the active option highlighted.
+- **Lazy Hindi Dictionary**: `web/src/i18n/hi.ts` is dynamically imported only when Hindi is selected or detected, keeping initial English loads minimal.
 - **Theme**: Defaults from `prefers-color-scheme: dark`, supports manual light/dark toggle persisted under `baari:theme`, and sets `data-theme="light|dark"` plus the `.dark` class on `<html>`.
+
+## 7. Preact Compat Alias & Bundle Budget
+- **Decision**: Alias `react`, `react-dom`, `react-dom/client`, and `react/jsx-runtime` in Vite to `preact/compat` / `preact/jsx-runtime`, and lazy-load every route page including Home and NotFound.
+- **Reason**: React 19 `react-dom-client` alone accounted for **200.46 KB** minified (~60+ KB gzipped), pushing the empty Phase 0 shell to 77.11 KB gz. Preact drops the shell well below the **50 KB gz** target so Join + Token stay comfortably under **80 KB gz**.
+- **Enforcement**: `npm run size` runs `scripts/check-bundle.mjs` and exits non-zero if either budget is exceeded.
