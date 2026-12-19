@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
-import { AlertTriangleIcon, InfoIcon, WifiOffIcon, XCircleIcon } from './icons';
+import { AlertTriangleIcon, CheckCircleIcon, InfoIcon, WifiOffIcon, XCircleIcon } from './icons';
 
-export type BannerTone = 'info' | 'warning' | 'offline' | 'error';
+export type BannerTone = 'info' | 'warning' | 'offline' | 'error' | 'success';
 
 export interface BannerProps {
   tone: BannerTone;
@@ -35,6 +35,12 @@ const toneStyles: Record<BannerTone, { bg: string; border: string; ink: string; 
     border: 'var(--status-missed-border)',
     ink: 'var(--status-missed-ink)',
     icon: <XCircleIcon className="mt-0.5 shrink-0" width={20} height={20} />,
+  },
+  success: {
+    bg: 'var(--status-your-turn-bg)',
+    border: 'var(--status-your-turn-border)',
+    ink: 'var(--status-your-turn-ink)',
+    icon: <CheckCircleIcon className="mt-0.5 shrink-0" width={20} height={20} />,
   },
 };
 

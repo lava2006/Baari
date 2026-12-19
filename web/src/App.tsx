@@ -1,13 +1,26 @@
 import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { isMockMode } from './api/client';
 import { useTheme } from './theme/useTheme';
 
-const HomeStub = lazy(() => import('./pages/HomeStub'));
+const HomePage = lazy(() => import('./pages/HomePage'));
+const NewQueuePage = lazy(() => import('./pages/NewQueuePage'));
+const JoinPage = lazy(() => import('./pages/JoinPage'));
+const TokenPage = lazy(() => import('./pages/TokenPage'));
+const OperatorPage = lazy(() => import('./pages/OperatorPage'));
+const PosterPage = lazy(() => import('./pages/PosterPage'));
+const BoardPage = lazy(() => import('./pages/BoardPage'));
 const KitPage = lazy(() => import('./pages/KitPage'));
 const NotFound = lazy(() => import('./pages/NotFound'));
+const ScenarioPanel = lazy(() => import('./components/ScenarioPanel'));
 
-function readPath(): string {
-  if (typeof window === 'undefined') return '/';
-  return window.location.pathname || '/';
+interface LocationState {
+  pathname: string;
+  search: string;
+}
+
+function readLocation(): LocationState {
+  if (typeof window === 'undefined') return { pathname: '/', search: '' };
+  return { pathname: window.location.pathname || '/', search: window.location.search || '' };
 }
 
 function RouteFallback() {
@@ -18,7 +31,7 @@ function RouteFallback() {
       aria-label="Loading"
     >
       <div className="baari-skeleton h-12 w-full rounded-[var(--radius-md)]" />
-      <div className="baari-skeleton h-40 w-full rounded-[var(--radius-lg)]" />
+      <div className="baari-skeleton h-48 w-full rounded-[var(--radius-lg)]" />
       <div className="baari-skeleton mt-auto h-14 w-full rounded-[var(--radius-md)]" />
     </div>
   );
@@ -26,32 +39,108 @@ function RouteFallback() {
 
 export function App() {
   const { theme, toggleTheme } = useTheme();
-  const [path, setPath] = useState<string>(readPath);
+  const [loc, setLoc] = useState<LocationState>(readLocation);
+  const [refreshSignal, setRefreshSignal] = useState(0);
 
   useEffect(() => {
-    const onPopState = () => setPath(readPath());
+    const onPopState = () => setLoc(readLocation());
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
   const navigate = useCallback((next: string) => {
-    if (window.location.pathname !== next) {
-      window.history.pushState(null, '', next);
-      setPath(next);
+    const url = new URL(next, window.location.origin);
+    const full = `${url.pathname}${url.search}`;
+    const current = `${window.location.pathname}${window.location.search}`;
+    if (full !== current) {
+      window.history.pushState(null, '', full);
+      setLoc({ pathname: url.pathname, search: url.search });
       window.scrollTo({ top: 0 });
     }
   }, []);
 
+  const params = new URLSearchParams(loc.search);
+  const showScenario = isMockMode() && params.get('demo') === '1';
+  const path = loc.pathname;
+
   let view;
-  if (path === '/__kit') {
+  let activeQueueId = 'demo';
+  let activeTokenId = 'tok-demo-47';
+
+  const joinMatch = /^\/q\/([^/]+)\/join\/?$/.exec(path);
+  const opMatch = /^\/q\/([^/]+)\/operator\/?$/.exec(path);
+  const posterMatch = /^\/q\/([^/]+)\/poster\/?$/.exec(path);
+  const boardMatch = /^\/q\/([^/]+)\/board\/?$/.exec(path);
+  const tokenMatch = /^\/t\/([^/]+)\/?$/.exec(path);
+
+  if (path === '/') {
+    view = <HomePage theme={theme} onToggleTheme={toggleTheme} onNavigate={navigate} />;
+  } else if (path === '/new') {
+    view = <NewQueuePage theme={theme} onToggleTheme={toggleTheme} onNavigate={navigate} />;
+  } else if (joinMatch && joinMatch[1]) {
+    activeQueueId = decodeURIComponent(joinMatch[1]);
+    view = (
+      <JoinPage
+        queueId={activeQueueId}
+        joinKey={params.get('k') ?? ''}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onNavigate={navigate}
+      />
+    );
+  } else if (tokenMatch && tokenMatch[1]) {
+    activeTokenId = decodeURIComponent(tokenMatch[1]);
+    view = (
+      <TokenPage
+        tokenId={activeTokenId}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        refreshSignal={refreshSignal}
+      />
+    );
+  } else if (opMatch && opMatch[1]) {
+    activeQueueId = decodeURIComponent(opMatch[1]);
+    view = (
+      <OperatorPage
+        queueId={activeQueueId}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onNavigate={navigate}
+      />
+    );
+  } else if (posterMatch && posterMatch[1]) {
+    activeQueueId = decodeURIComponent(posterMatch[1]);
+    view = (
+      <PosterPage
+        queueId={activeQueueId}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onNavigate={navigate}
+      />
+    );
+  } else if (boardMatch && boardMatch[1]) {
+    activeQueueId = decodeURIComponent(boardMatch[1]);
+    view = <BoardPage queueId={activeQueueId} />;
+  } else if (path === '/__kit') {
     view = <KitPage theme={theme} onToggleTheme={toggleTheme} />;
-  } else if (path === '/') {
-    view = <HomeStub theme={theme} onToggleTheme={toggleTheme} onNavigate={navigate} />;
   } else {
     view = <NotFound theme={theme} onToggleTheme={toggleTheme} onNavigate={navigate} />;
   }
 
-  return <Suspense fallback={<RouteFallback />}>{view}</Suspense>;
+  return (
+    <>
+      <Suspense fallback={<RouteFallback />}>{view}</Suspense>
+      {showScenario ? (
+        <Suspense fallback={null}>
+          <ScenarioPanel
+            queueId={activeQueueId}
+            tokenId={activeTokenId}
+            onTrigger={() => setRefreshSignal((s) => s + 1)}
+          />
+        </Suspense>
+      ) : null}
+    </>
+  );
 }
 
 export default App;

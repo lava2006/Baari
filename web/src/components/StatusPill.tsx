@@ -1,10 +1,16 @@
 import type { ReactNode } from 'react';
-import type { TokenStatus } from '@shared/types';
+import type { DisplayTokenState } from '@shared/types';
 import { useT } from '../i18n/useT';
-import { BellIcon, CheckCircleIcon, ClockIcon, XCircleIcon } from './icons';
+import {
+  BellIcon,
+  CheckCircleIcon,
+  ClockIcon,
+  PauseIcon,
+  XCircleIcon,
+} from './icons';
 
 export interface StatusPillProps {
-  status: TokenStatus;
+  status: DisplayTokenState;
   className?: string;
 }
 
@@ -15,7 +21,7 @@ interface StatusStyle {
   icon: ReactNode;
 }
 
-const statusStyles: Record<TokenStatus, StatusStyle> = {
+const statusStyles: Record<DisplayTokenState, StatusStyle> = {
   waiting: {
     bg: 'var(--status-waiting-bg)',
     border: 'var(--status-waiting-border)',
@@ -33,6 +39,18 @@ const statusStyles: Record<TokenStatus, StatusStyle> = {
     border: 'var(--status-your-turn-border)',
     ink: 'var(--status-your-turn-ink)',
     icon: <CheckCircleIcon width={18} height={18} />,
+  },
+  served: {
+    bg: 'var(--status-served-bg)',
+    border: 'var(--status-served-border)',
+    ink: 'var(--status-served-ink)',
+    icon: <CheckCircleIcon width={18} height={18} />,
+  },
+  paused: {
+    bg: 'var(--status-paused-bg)',
+    border: 'var(--status-paused-border)',
+    ink: 'var(--status-paused-ink)',
+    icon: <PauseIcon width={18} height={18} />,
   },
   missed: {
     bg: 'var(--status-missed-bg)',
@@ -55,7 +73,7 @@ export function StatusPill({ status, className = '' }: StatusPillProps) {
   return (
     <span
       className={[
-        'inline-flex items-center gap-2 rounded-[var(--radius-pill)] border px-3.5 py-1.5 text-sm font-semibold leading-none',
+        'inline-flex items-center gap-2 rounded-[var(--radius-pill)] border px-3.5 py-1.5 text-sm font-semibold leading-none whitespace-nowrap',
         className,
       ]
         .filter(Boolean)

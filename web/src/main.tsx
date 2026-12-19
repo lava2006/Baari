@@ -10,7 +10,6 @@ async function bootstrap() {
     throw new Error('Root element #root not found');
   }
 
-  // Only fetch the Hindi dictionary before first paint when Hindi is active.
   if (detectInitialLang() === 'hi') {
     await loadHiDictionary();
   }
@@ -22,6 +21,13 @@ async function bootstrap() {
       </I18nProvider>
     </StrictMode>
   );
+
+  // Register PWA-lite service worker in production builds
+  if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      void navigator.serviceWorker.register('/sw.js').catch(() => undefined);
+    });
+  }
 }
 
 void bootstrap();

@@ -55,6 +55,14 @@
   --status-missed-ink: #991B1B;
   --status-missed-solid: #B91C1C;
 
+  /* Status aliases for served / paused */
+  --status-served-bg: #F1F5F9;
+  --status-served-border: #475569;
+  --status-served-ink: #1E293B;
+  --status-paused-bg: #FEF3C7;
+  --status-paused-border: #92400E;
+  --status-paused-ink: #78350F;
+
   /* Semantic banner tones */
   --color-danger: #B91C1C;
   --color-danger-hover: #991B1B;
@@ -78,7 +86,8 @@
 }
 
 :root[data-theme="dark"],
-:root.dark {
+:root.dark,
+[data-theme="dark"] {
   color-scheme: dark;
 
   --color-bg: #0B1020;
@@ -119,6 +128,14 @@
   --status-missed-border: #F87171;
   --status-missed-ink: #FECACA;
   --status-missed-solid: #EF4444;
+
+  /* Status aliases for served / paused */
+  --status-served-bg: #1E293B;
+  --status-served-border: #94A3B8;
+  --status-served-ink: #E2E8F0;
+  --status-paused-bg: #33250C;
+  --status-paused-border: #FBBF24;
+  --status-paused-ink: #FDE68A;
 
   --color-danger: #DC2626;
   --color-danger-hover: #B91C1C;
@@ -202,6 +219,40 @@
   animation: baari-shimmer 1.6s ease-in-out infinite;
 }
 
+@keyframes baari-tick {
+  0% {
+    transform: scale(0.94) translateY(6px);
+    opacity: 0.65;
+  }
+  65% {
+    transform: scale(1.03) translateY(-1px);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) translateY(0);
+    opacity: 1;
+  }
+}
+
+.baari-tick {
+  animation: baari-tick 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes baari-state-in {
+  0% {
+    opacity: 0.5;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.baari-state-in {
+  animation: baari-state-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -210,5 +261,41 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/* A4 high-contrast B/W-safe print stylesheet for /q/:id/poster and operator slip */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+
+  html,
+  body {
+    background: #FFFFFF !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  header,
+  footer,
+  .no-print {
+    display: none !important;
+  }
+
+  main {
+    padding: 0 !important;
+    max-width: 100% !important;
+  }
+
+  .baari-poster-sheet {
+    border: 3px solid #000000 !important;
+    box-shadow: none !important;
+    background: #FFFFFF !important;
+    color: #000000 !important;
+    padding: 16mm !important;
+    page-break-inside: avoid;
   }
 }

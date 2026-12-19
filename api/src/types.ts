@@ -9,18 +9,35 @@ export type Lang = 'en' | 'hi';
 export type QueueStatus = 'open' | 'paused' | 'closed';
 
 /**
- * Patient-facing token lifecycle states.
- * Maps to the four visual status families:
- * - waiting (slate-indigo)
- * - get_ready (warm saffron-amber)
- * - your_turn (forest emerald)
- * - missed / closed (muted rose-rust)
+ * Patient token lifecycle states.
+ * UI adds `'paused'` derived display state when the parent queue is paused.
  */
-export type TokenStatus = 'waiting' | 'get_ready' | 'your_turn' | 'missed' | 'closed';
+export type TokenStatus = 'waiting' | 'get_ready' | 'your_turn' | 'served' | 'missed' | 'closed';
+
+export type DisplayTokenState = TokenStatus | 'paused';
+
+export interface WarmPlace {
+  id: string;
+  name: string;
+  nameHi: string;
+  distance: string;
+  distanceHi: string;
+  openHours: string;
+  openHoursHi: string;
+  note: string;
+  noteHi: string;
+}
+
+export interface WeatherInfo {
+  temperatureC: number;
+  isColdNight: boolean;
+  updatedAt: string;
+}
 
 export interface Queue {
   id: string;
   name: string;
+  placeName: string;
   department?: string;
   status: QueueStatus;
   /** Optimistic concurrency guard incremented on every state transition. */
@@ -51,6 +68,8 @@ export interface Token {
   alertSent: boolean;
   /** Recalled tokens jump ahead of waiting tokens. */
   recalled?: boolean;
+  /** Issued directly by operator (paper/walk-in slip). */
+  walkIn?: boolean;
   /** ISO timestamp when token was created. */
   createdAt: string;
   /** ISO timestamp of last status change. */
@@ -66,12 +85,89 @@ export type PublicToken = Omit<Token, 'phone'>;
 export interface PublicQueue {
   id: string;
   name: string;
+  placeName: string;
   department?: string;
   status: QueueStatus;
   nowServing: number;
   waitingCount: number;
+  nextNumber: number;
   secondsPerToken: number | null;
   lastServedAt: string | null;
+  updatedAt: string;
+}
+
+export interface TokenView {
+  token: PublicToken;
+  queue: PublicQueue;
+  peopleAhead: number;
+  /** Wait estimate in seconds, or null when hidden for honesty (paused/stale/pre-start). */
+  estimatedWaitSeconds: number | null;
+  estimateHiddenReason: 'paused' | 'stale' | 'not_started' | 'terminal' | null;
+  /** Progress from 0 (just joined) to 1 (your turn / served). */
+  progress: number;
+  weather: WeatherInfo;
+  warmPlaces: WarmPlace[];
+  updatedAt: string;
+}
+
+export interface OperatorQueue extends PublicQueue {
+  version: number;
+  joinKey: string;
+  servedCount: number;
+  missedNumbers: number[];
+  waitingTokens: Array<{
+    number: number;
+    firstName?: string;
+    recalled?: boolean;
+    walkIn?: boolean;
+    status: TokenStatus;
+  }>;
+  recentCalls: number[];
+  weather: WeatherInfo;
+  warmPlaces: WarmPlace[];
+}
+
+export interface CreateQueueInput {
+  placeName: string;
+  queueName: string;
+  pin: string;
+}
+
+export interface CreateQueueResponse {
+  queue: OperatorQueue;
+  operatorToken: string;
+  joinPath: string;
+  posterPath: string;
+  boardPath: string;
+  operatorPath: string;
+}
+
+export interface JoinQueueInput {
+  firstName?: string;
+  phone?: string;
+  existingTokenId?: string | null;
+}
+
+export interface JoinQueueResponse {
+  tokenId: string;
+  token: PublicToken;
+  queue: PublicQueue;
+  alreadyJoined: boolean;
+}
+
+export interface LoginResponse {
+  operatorToken: string;
+  expiresAt: string;
+}
+
+export interface CallNextResponse {
+  queue: OperatorQueue;
+  calledToken: PublicToken | null;
+}
+
+export interface IssueWalkInResponse {
+  queue: OperatorQueue;
+  token: PublicToken;
 }
 
 export interface ApiErrorBody {

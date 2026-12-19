@@ -40,6 +40,8 @@ export default function KitPage({ theme, onToggleTheme }: KitPageProps) {
           <StatusPill status="waiting" />
           <StatusPill status="get_ready" />
           <StatusPill status="your_turn" />
+          <StatusPill status="served" />
+          <StatusPill status="paused" />
           <StatusPill status="missed" />
           <StatusPill status="closed" />
         </Card>

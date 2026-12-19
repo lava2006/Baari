@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 192 192" role="img" aria-label="Baari">
+  <rect width="192" height="192" rx="44" fill="#0B1020" />
+  <rect x="48" y="40" width="96" height="112" rx="22" fill="#141C33" stroke="#F59E0B" stroke-width="8" />
+  <rect x="70" y="66" width="52" height="58" rx="12" fill="#F59E0B" />
+  <circle cx="96" cy="138" r="7" fill="#FDE68A" />
+</svg>
